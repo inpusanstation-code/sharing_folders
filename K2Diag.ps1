@@ -41,8 +41,8 @@ public class NETRESOURCE { public int dwScope = 0; public int dwType = 1; public
 [DllImport("mpr.dll", CharSet = CharSet.Unicode)] public static extern int WNetCancelConnection2(string name, int flags, bool force);
 '@
 
-$R = New-Object System.Collections.ArrayList
-function W($t) { [void]$R.Add([string]$t) }
+$Lines = New-Object System.Collections.ArrayList
+function W($t) { [void]$Lines.Add([string]$t) }
 function ErrTxt([int]$e) { if ($e -eq 0) { '성공' } else { "실패 $e ($((New-Object ComponentModel.Win32Exception $e).Message))" } }
 
 W "K2 공유폴더 접속 점검  $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')   (비밀번호는 기록하지 않음)"
@@ -67,8 +67,8 @@ W ''
 W '■ 3. 이 PC 안에서 비밀번호 확인'
 try { Add-Type -AssemblyName System.DirectoryServices.AccountManagement; $pc = New-Object System.DirectoryServices.AccountManagement.PrincipalContext('Machine'); W "  ValidateCredentials: $($pc.ValidateCredentials($acc, $pw))" } catch { W "  ValidateCredentials 오류: $($_.Exception.Message)" }
 foreach ($t in @(@(3, '네트워크 로그인'), @(2, '대화형 로그인'))) {
-  $tok = [IntPtr]::Zero; $r = [K2D.Api]::LogonUser($acc, $env:COMPUTERNAME, $pw, $t[0], 0, [ref]$tok); $e = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
-  if ($r) { [void][K2D.Api]::CloseHandle($tok); W "  LogonUser($($t[1])): 성공" } else { W "  LogonUser($($t[1])): $(ErrTxt $e)" }
+  $tok = [IntPtr]::Zero; $lr = [K2D.Api]::LogonUser($acc, $env:COMPUTERNAME, $pw, $t[0], 0, [ref]$tok); $e = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+  if ($lr) { [void][K2D.Api]::CloseHandle($tok); W "  LogonUser($($t[1])): 성공" } else { W "  LogonUser($($t[1])): $(ErrTxt $e)" }
 }
 W ''
 W '■ 4. 이 PC 자신에게 공유폴더 접속'
@@ -120,6 +120,6 @@ foreach ($id in 4625, 4776, 4624) {
 }
 
 $out = Join-Path ([Environment]::GetFolderPath('Desktop')) ("K2_접속점검_{0}.txt" -f (Get-Date -Format 'yyyyMMdd_HHmmss'))
-$R | Set-Content -LiteralPath $out -Encoding UTF8
+$Lines | Set-Content -LiteralPath $out -Encoding UTF8
 Start-Process notepad.exe $out
 [void][Windows.Forms.MessageBox]::Show("점검을 마쳤습니다. 결과 파일을 바탕화면에 저장했습니다.`n$out`n`n이 파일을 그대로 보내 주세요 (비밀번호는 들어 있지 않습니다).", 'K2 접속 점검')
