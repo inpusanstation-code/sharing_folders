@@ -77,6 +77,32 @@ if (Test-Path -LiteralPath $PcListFile) {
 $SidAdmins = New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')
 $SidSystem = New-Object Security.Principal.SecurityIdentifier('S-1-5-18')
 $SidMe     = [Security.Principal.WindowsIdentity]::GetCurrent().User
+# ── 저장소에서 업데이트 (공개 저장소 raw 파일 + version.json 의 SHA256 확인) ──
+$K2RepoRaw = 'https://raw.githubusercontent.com/inpusanstation-code/sharing_folders/main/'
+function Get-K2Bytes([string]$url, [int]$timeout = 8000) {
+  try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
+  $rq = [Net.HttpWebRequest]::Create($url + '?t=' + [DateTime]::UtcNow.Ticks); $rq.Timeout = $timeout; $rq.ReadWriteTimeout = 60000; $rq.Headers['Cache-Control'] = 'no-cache'; $rq.UserAgent = 'K2-Updater'
+  $rs = $rq.GetResponse(); try { $ms = New-Object IO.MemoryStream; $rs.GetResponseStream().CopyTo($ms); return $ms.ToArray() } finally { $rs.Close() }
+}
+function Get-K2Manifest { return ([Text.Encoding]::UTF8.GetString((Get-K2Bytes ($K2RepoRaw + 'version.json') 5000)).TrimStart([char]0xFEFF) | ConvertFrom-Json) }
+function Get-K2Sha([byte[]]$b) { return (-join ([Security.Cryptography.SHA256]::Create().ComputeHash($b) | ForEach-Object { $_.ToString('x2') })) }
+function Get-K2FileSha([string]$p) { if (-not (Test-Path -LiteralPath $p)) { return '' }; return (Get-K2Sha ([IO.File]::ReadAllBytes($p))) }
+function Get-K2LocalVersion([string]$dir) { $f = Join-Path $dir 'version.txt'; if (Test-Path -LiteralPath $f) { return ([string](Get-Content -LiteralPath $f -TotalCount 1)).Trim() }; return '' }
+function Get-K2Pending($m, [string]$dir, [string[]]$only) {
+  return @($m.files.PSObject.Properties | Where-Object { (-not $only -or $only -contains $_.Name) -and (Get-K2FileSha (Join-Path $dir $_.Name)) -ne $_.Value } | ForEach-Object { $_.Name })
+}
+function Install-K2Update($m, [string]$dir, [string[]]$names) {
+  $got = @{}
+  foreach ($n in $names) {   # 전부 받아서 확인한 뒤에만 바꿈
+    $b = Get-K2Bytes ($K2RepoRaw + [Uri]::EscapeDataString($n)) 15000
+    if ((Get-K2Sha $b) -ne $m.files.$n) { throw "$n 받은 내용이 목록과 다릅니다 (저장소가 막 바뀌었을 수 있으니 몇 분 뒤 다시 하세요)" }
+    $got[$n] = $b
+  }
+  foreach ($n in $names) { $t = Join-Path $dir ($n + '.new'); [IO.File]::WriteAllBytes($t, $got[$n]); Move-Item -LiteralPath $t -Destination (Join-Path $dir $n) -Force }
+  [IO.File]::WriteAllText((Join-Path $dir 'version.txt'), [string]$m.version)
+  return $names
+}
+$lv = Get-K2LocalVersion $PSScriptRoot; if ($lv) { $AppVersion = $lv }
 $AdminsName = $SidAdmins.Translate([Security.Principal.NTAccount]).Value
 $MeName     = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 $CIOI = [System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
@@ -1816,7 +1842,40 @@ $form.Add_FormClosing({
   }
 })
 $form.Add_FormClosed({ $appTray.Visible = $false; $appTray.Dispose() })
-$side.Controls.Add($navHost); $side.Controls.Add($chkTray); $side.Controls.Add($modeTag); $side.Controls.Add($brand)
+$lnkUpd = New-Object Windows.Forms.LinkLabel; $lnkUpd.Dock = 'Bottom'; $lnkUpd.Height = 26; $lnkUpd.Visible = $false; $lnkUpd.Font = $FT.Small
+$lnkUpd.LinkColor = [Drawing.Color]::FromArgb(96, 165, 250); $lnkUpd.ActiveLinkColor = [Drawing.Color]::White; $lnkUpd.BackColor = $CL.Side; $lnkUpd.Padding = New-Object Windows.Forms.Padding(22, 4, 0, 0)
+$script:UpdM = $null; $script:UpdNames = @()
+function Test-K2Update([bool]$tell) {
+  try {
+    $m = Get-K2Manifest; $n = @(Get-K2Pending $m $PSScriptRoot $null)
+    if ($n.Count) { $script:UpdM = $m; $script:UpdNames = $n; $lnkUpd.Text = "▲ 새 버전 $($m.version) 있음 — 눌러서 업데이트"; $lnkUpd.Visible = $true }
+    elseif ($tell) { [void][Windows.Forms.MessageBox]::Show($form, "최신 버전입니다 ($($m.version)).", '업데이트') }
+  } catch { if ($tell) { [void][Windows.Forms.MessageBox]::Show($form, "업데이트 확인을 못 했습니다 (인터넷 연결 확인): $($_.Exception.Message)", '업데이트') } }
+}
+$lnkUpd.Add_LinkClicked({
+  if ($script:DryRun) { [void][Windows.Forms.MessageBox]::Show($form, '미리보기 모드에서는 업데이트하지 않습니다.', '업데이트'); return }
+  $m = $script:UpdM; $names = $script:UpdNames
+  if (-not (Ask ("새 버전 $($m.version) 으로 업데이트합니다.`n바뀌는 파일: " + ($names -join ', ') + "`n`n아이디·권한·설정은 그대로이고, 앱이 다시 열립니다. 웹 공유와 백업 도우미도 새 버전으로 다시 켜집니다.") '업데이트')) { return }
+  $form.Cursor = 'WaitCursor'
+  try {
+    Install-K2Update $m $PSScriptRoot $names | Out-Null
+    $note = @()
+    if (Test-Path -LiteralPath $AgentScript) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'K2ShareSetup.ps1') -Destination $AgentScript -Force; if (@(Get-AgentProcess).Count) { Stop-Agent; Start-Sleep -Milliseconds 500; Start-Agent; $note += '백업 도우미 다시 켬' } }
+    $wsrc = Join-Path $PSScriptRoot 'K2WebShare.ps1'; $wdst = Join-Path $StateDir 'K2WebShare.ps1'
+    if ((Test-Path -LiteralPath $wdst) -and (Test-Path -LiteralPath $wsrc)) {
+      Copy-Item -LiteralPath $wsrc -Destination $wdst -Force
+      foreach ($pr in @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*K2WebShare.ps1*' })) {
+        $args0 = ($pr.CommandLine -replace '^\s*"?[^"]*powershell\.exe"?\s*', '')
+        Stop-Process -Id $pr.ProcessId -Force; Start-Sleep -Milliseconds 800
+        Start-Process powershell.exe -ArgumentList ($args0 + ' -NoUpdate') -WindowStyle Hidden | Out-Null; $note += '웹 공유 다시 켬'
+      }
+    }
+    [void][Windows.Forms.MessageBox]::Show($form, "업데이트했습니다 ($($m.version)). " + ($note -join ', ') + "`n앱을 다시 엽니다.", '업데이트')
+    Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File `"$(Join-Path $PSScriptRoot 'K2ShareSetup.ps1')`"" | Out-Null
+    $script:ReallyClose = $true; $form.Close()
+  } catch { [void][Windows.Forms.MessageBox]::Show($form, "업데이트하지 못했습니다 (앱은 그대로): $($_.Exception.Message)", '업데이트') } finally { $form.Cursor = 'Default' }
+})
+$side.Controls.Add($navHost); $side.Controls.Add($lnkUpd); $side.Controls.Add($chkTray); $side.Controls.Add($modeTag); $side.Controls.Add($brand)
 $form.Controls.Add($main); $form.Controls.Add($side)
 
 $script:Cur = 0
@@ -1954,4 +2013,4 @@ if ($Snapshot) {
     $form.Close()
   })
 }
-$form.Add_Shown({ $form.Activate() }); [Windows.Forms.Application]::Run($form)
+$form.Add_Shown({ $form.Activate(); if (-not $Auto) { $ut = New-Object Windows.Forms.Timer; $ut.Interval = 1500; $ut.Add_Tick({ $this.Stop(); Test-K2Update $false }); $ut.Start() } }); [Windows.Forms.Application]::Run($form)

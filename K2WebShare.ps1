@@ -6,7 +6,7 @@
   - 허용 IP만 방화벽으로 열어야 합니다(설정 앱이 규칙을 만듭니다).
   실행:  powershell -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File K2WebShare.ps1 [-Port 8090] [-Root C:\K2-Shared]
 #>
-param([int]$Port = 8090, [string]$Root = 'C:\K2-Shared', [string]$Group = 'K2_Team', [switch]$NoTray, [int]$RunSeconds = 0)
+param([int]$Port = 8090, [string]$Root = 'C:\K2-Shared', [string]$Group = 'K2_Team', [switch]$NoTray, [int]$RunSeconds = 0, [switch]$NoUpdate)
 $ErrorActionPreference = 'Stop'
 $StateDir = Join-Path $env:ProgramData 'K2-Shared-Setup'
 $LogPath = Join-Path $StateDir '웹공유_접속.log'
@@ -17,6 +17,38 @@ if (-not $isAdmin) {
   try { Start-Process powershell.exe -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File `"$($MyInvocation.MyCommand.Path)`" -Port $Port -Root `"$Root`"" | Out-Null } catch { }
   return
 }
+# ── 저장소에서 업데이트 (공개 저장소 raw 파일 + version.json 의 SHA256 확인) ──
+$K2RepoRaw = 'https://raw.githubusercontent.com/inpusanstation-code/sharing_folders/main/'
+function Get-K2Bytes([string]$url, [int]$timeout = 8000) {
+  try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
+  $rq = [Net.HttpWebRequest]::Create($url + '?t=' + [DateTime]::UtcNow.Ticks); $rq.Timeout = $timeout; $rq.ReadWriteTimeout = 60000; $rq.Headers['Cache-Control'] = 'no-cache'; $rq.UserAgent = 'K2-Updater'
+  $rs = $rq.GetResponse(); try { $ms = New-Object IO.MemoryStream; $rs.GetResponseStream().CopyTo($ms); return $ms.ToArray() } finally { $rs.Close() }
+}
+function Get-K2Manifest { return ([Text.Encoding]::UTF8.GetString((Get-K2Bytes ($K2RepoRaw + 'version.json') 5000)).TrimStart([char]0xFEFF) | ConvertFrom-Json) }
+function Get-K2Sha([byte[]]$b) { return (-join ([Security.Cryptography.SHA256]::Create().ComputeHash($b) | ForEach-Object { $_.ToString('x2') })) }
+function Get-K2FileSha([string]$p) { if (-not (Test-Path -LiteralPath $p)) { return '' }; return (Get-K2Sha ([IO.File]::ReadAllBytes($p))) }
+function Get-K2LocalVersion([string]$dir) { $f = Join-Path $dir 'version.txt'; if (Test-Path -LiteralPath $f) { return ([string](Get-Content -LiteralPath $f -TotalCount 1)).Trim() }; return '' }
+function Get-K2Pending($m, [string]$dir, [string[]]$only) {
+  return @($m.files.PSObject.Properties | Where-Object { (-not $only -or $only -contains $_.Name) -and (Get-K2FileSha (Join-Path $dir $_.Name)) -ne $_.Value } | ForEach-Object { $_.Name })
+}
+function Install-K2Update($m, [string]$dir, [string[]]$names) {
+  $got = @{}
+  foreach ($n in $names) {   # 전부 받아서 확인한 뒤에만 바꿈
+    $b = Get-K2Bytes ($K2RepoRaw + [Uri]::EscapeDataString($n)) 15000
+    if ((Get-K2Sha $b) -ne $m.files.$n) { throw "$n 받은 내용이 목록과 다릅니다 (저장소가 막 바뀌었을 수 있으니 몇 분 뒤 다시 하세요)" }
+    $got[$n] = $b
+  }
+  foreach ($n in $names) { $t = Join-Path $dir ($n + '.new'); [IO.File]::WriteAllBytes($t, $got[$n]); Move-Item -LiteralPath $t -Destination (Join-Path $dir $n) -Force }
+  [IO.File]::WriteAllText((Join-Path $dir 'version.txt'), [string]$m.version)
+  return $names
+}
+$Me = $MyInvocation.MyCommand.Path
+$RelaunchArgs = "-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File `"$Me`" -Port $Port -Root `"$Root`" -Group $Group"
+function Update-Self([bool]$restart) {
+  $m = Get-K2Manifest; $dir = Split-Path -Parent $Me
+  if (-not @(Get-K2Pending $m $dir @('K2WebShare.ps1')).Count) { return $null }
+  Install-K2Update $m $dir @('K2WebShare.ps1') | Out-Null; return [string]$m.version
+}if (-not $NoUpdate -and -not $NoTray) { try { if (Update-Self $false) { Start-Process powershell.exe -ArgumentList ($RelaunchArgs + ' -NoUpdate') -WindowStyle Hidden | Out-Null; return } } catch { } }
 $mtx = New-Object Threading.Mutex($false, 'Global\K2WebShareServer')
 if (-not $mtx.WaitOne(0)) { if (-not $NoTray) { [void][Windows.Forms.MessageBox]::Show('웹 공유 서버가 이미 켜져 있습니다.', 'K2 웹 공유') }; return }
 if (-not (Test-Path -LiteralPath $StateDir)) { New-Item -ItemType Directory -Path $StateDir -Force | Out-Null }
@@ -342,6 +374,14 @@ $cm = New-Object Windows.Forms.ContextMenuStrip
 [void]$cm.Items.Add('브라우저로 열기', $null, { Start-Process "http://localhost:$Port/" })
 [void]$cm.Items.Add('지금 들어온 사람', $null, { $u = $srv.Users; [void][Windows.Forms.MessageBox]::Show($(if ($u.Count) { $u -join "`n" } else { '지금 로그인한 사람이 없습니다.' }), 'K2 웹 공유') })
 [void]$cm.Items.Add('접속 기록 열기', $null, { if (Test-Path -LiteralPath $LogPath) { Start-Process notepad.exe $LogPath } })
+[void]$cm.Items.Add('업데이트 확인', $null, {
+  try {
+    $v = Update-Self $true
+    if (-not $v) { [void][Windows.Forms.MessageBox]::Show('최신 버전입니다.', 'K2 웹 공유'); return }
+    if ([Windows.Forms.MessageBox]::Show("새 버전($v)을 받았습니다. 지금 다시 켤까요? (올리는 중인 파일이 있으면 끊깁니다)", 'K2 웹 공유', 'YesNo') -ne 'Yes') { return }
+    $srv.Stop(); $ni.Visible = $false; $mtx.ReleaseMutex(); Start-Process powershell.exe -ArgumentList ($RelaunchArgs + ' -NoUpdate') -WindowStyle Hidden | Out-Null; [Windows.Forms.Application]::Exit()
+  } catch { [void][Windows.Forms.MessageBox]::Show("업데이트 확인 실패: $($_.Exception.Message)", 'K2 웹 공유') }
+})
 [void]$cm.Items.Add('-')
 [void]$cm.Items.Add('웹 공유 끄기', $null, { if ([Windows.Forms.MessageBox]::Show('웹 공유를 끄면 팀원이 접속할 수 없습니다. 끌까요?', 'K2 웹 공유', 'YesNo') -eq 'Yes') { $srv.Stop(); $ni.Visible = $false; [Windows.Forms.Application]::Exit() } })
 $ni.ContextMenuStrip = $cm

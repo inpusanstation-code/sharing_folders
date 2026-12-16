@@ -1,0 +1,15 @@
+{
+    "version":  "1.3",
+    "date":  "2026-12-16",
+    "files":  {
+                  "K2ShareSetup.ps1":  "67ee2f70812763510014194b10c1ba35fd1b550dc242e6bf983328befe2fe6d3",
+                  "K2WebShare.ps1":  "3035a9fbc9ba9ad170f477b293a2dad08b5bd61ac61a44adf7b661d22164278d",
+                  "K2Diag.ps1":  "f395cdb42e8fd45c622be9da5f441d041e30fcad1a1fb68c1a15fca067fc5582",
+                  "사용법.txt":  "5f8ab5e9d324f6cf50587092bfe3db05a355e286dcdd5a05e2f27a35b1f8e3a2",
+                  "실행.bat":  "250156a19e02b3afba9004d6e5833d0d1fb70c7d37109a14b62cda362ed08e93",
+                  "한번에_적용.bat":  "4a37b321d3a47469c3430ef676db551cfead7e8ae794b5ac76878ac7755eee0b",
+                  "미리보기_시험.bat":  "6bcc76b0ff022ac2133e2833070f82c278227ffe63eee398c49be2af5452e7ef",
+                  "비밀번호_새로만들기.bat":  "29b1950b1d1110e39a0333313c9c84b82b815da0d1f3954a02f8ee6f520fee38",
+                  "접속_점검.bat":  "e076f6a25371be4ab4f7b36954306f71ed1aa17516f7e5801f46e114d2d4638f"
+              }
+}
