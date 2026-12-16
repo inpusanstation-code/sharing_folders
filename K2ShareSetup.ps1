@@ -10,6 +10,7 @@ param(
   [switch]$PlanOnly,       # 화면 없이 기본값 계획만 출력 (시험용, 아무것도 바꾸지 않음)
   [string]$Snapshot,       # 화면 캡처를 저장할 폴더 (시험용, 아무것도 바꾸지 않음)
   [switch]$Auto,           # 한번에 적용: 기본값으로 화면 없이 적용 (한번에_적용.bat). -Preview 와 같이 주면 계획만 보여 줌
+  [switch]$ResetPw,        # K2 계정 비밀번호를 모두 새로 만들어 한 번만 보여 줌 (비밀번호_새로만들기.bat)
   [switch]$BackupAgent     # 백업 도우미: 트레이에 떠서 정한 시각에 백업 (로그인 때 자동 실행, 관리자 권한 필요 없음)
 )
 
@@ -29,7 +30,7 @@ $script:DryRun = [bool]($Preview -or $PlanOnly -or $Snapshot)
 if (-not $IsAdmin -and -not $script:DryRun -and -not $BackupAgent) {
   # 관리자 권한으로 다시 실행
   try {
-    Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA') + $(if ($Auto) { @() } else { @('-WindowStyle', 'Hidden') }) + @('-File', "`"$ScriptPath`"") + $(if ($Auto) { @('-Auto') } else { @() })) | Out-Null
+    Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA') + $(if ($Auto) { @() } else { @('-WindowStyle', 'Hidden') }) + @('-File', "`"$ScriptPath`"") + $(if ($Auto) { @('-Auto') } elseif ($ResetPw) { @('-ResetPw') } else { @() })) | Out-Null
   } catch {
     Add-Type -AssemblyName System.Windows.Forms
     [void][System.Windows.Forms.MessageBox]::Show('관리자 권한이 필요합니다. 실행.bat 을 다시 실행하고 [예]를 눌러 주세요.', 'K2 공유폴더 설정')
@@ -199,7 +200,7 @@ function New-Plan($cfg) {
   try { $existingShare = Get-SmbShare -Name $cfg.ShareName -ErrorAction SilentlyContinue } catch { }
   if ($existingShare) {
     if ($existingShare.Path -ne $Root) { [void]$errs.Add("같은 이름의 공유 '$($cfg.ShareName)'이(가) 이미 다른 폴더($($existingShare.Path))에 있습니다.") }
-    else { [void]$errs.Add("공유 '$($cfg.ShareName)'이(가) 이미 있습니다. 먼저 [되돌리기]로 지우거나 다른 공유 이름을 쓰세요.") }
+    else { [void]$errs.Add("공유 '$($cfg.ShareName)'이(가) 이미 있습니다. 이미 적용한 PC라면 다시 적용할 필요 없습니다 ([자체 시험만]·[비밀번호 새로 만들기]·5단계 백업 관리를 쓰세요). 처음부터 다시 하려면 [되돌리기] 뒤에 적용하세요.") }
   }
   $dev = Get-DevFolders
   try {
@@ -674,6 +675,7 @@ try { Set-Content -LiteralPath "`$d\$writerFolder\_k2_write_try.txt" -Value x -E
   Write-Log '※ 이 PC 안에서 한 시험이라 방화벽 IP 제한은 확인되지 않습니다. 허용한 PC 한 대와 허용 안 한 PC 한 대에서 \\PC이름\공유이름 을 열어 보세요.'
   try { Write-Record $share $sum | Out-Null } catch { }
   $script:LastTest = $sum
+  $script:LastTestFails = @($res | Where-Object { -not $_.Ok } | ForEach-Object { $_.What })
   return $sum
 }
 
@@ -818,6 +820,79 @@ if ($BackupAgent) {
   return
 }
 
+# ───────────────────────── 비밀번호를 한 번만 보여 주는 결과 창 ─────────────────────────
+# [기록 복사]는 비밀번호를 뺀 내용만 복사한다 (대화방에 통째로 붙여 넣는 사고 방지)
+function Get-RoleMap {
+  $m = [ordered]@{ 'k2_read' = '팀 전체 보기용' }
+  foreach ($f in $SharedDefaults.Keys) { $m[$SharedDefaults[$f]] = "$f 고치기용" }
+  return $m
+}
+function Show-SecretWindow([string]$head, $plain, $role, [string]$tail) {
+  Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+  $nl = "`r`n"
+  $pwBlock = ''
+  if ($plain -and $plain.Count) {
+    $pwBlock = '■ 아이디와 비밀번호 (이 창을 닫으면 다시 볼 수 없습니다)' + $nl
+    foreach ($k in $plain.Keys) { $pwBlock += ('  {0,-10}  {1,-14}  {2}' -f $k, $plain[$k], $role[$k]) + $nl }
+    $pwBlock += $nl
+  }
+  $rf = New-Object Windows.Forms.Form; $rf.Text = 'K2 공유폴더 · 결과'; $rf.Size = New-Object Drawing.Size(780, 600); $rf.StartPosition = 'CenterScreen'; $rf.TopMost = $true
+  $rf.Font = New-Object Drawing.Font('Malgun Gothic', 9.5); $rf.BackColor = [Drawing.Color]::White
+  $warn = New-Object Windows.Forms.Label; $warn.Dock = 'Top'; $warn.Height = 58; $warn.Padding = New-Object Windows.Forms.Padding(14, 8, 14, 8)
+  $warn.BackColor = [Drawing.Color]::FromArgb(254, 226, 226); $warn.ForeColor = [Drawing.Color]::FromArgb(153, 27, 27); $warn.Font = New-Object Drawing.Font('Malgun Gothic', 10, [Drawing.FontStyle]::Bold)
+  $warn.Text = $(if ($pwBlock) { "⚠ 비밀번호는 대화방·단체방·메일·공유폴더에 올리지 마세요. 담당자에게 한 명씩 따로 알려 주세요.`n   [기록 복사]는 비밀번호를 뺀 내용만 복사합니다." } else { '결과입니다. [기록 복사]로 내용을 복사할 수 있습니다.' })
+  $tb = New-Object Windows.Forms.TextBox; $tb.Multiline = $true; $tb.ReadOnly = $true; $tb.ScrollBars = 'Vertical'; $tb.Dock = 'Fill'; $tb.Font = New-Object Drawing.Font('Consolas', 10.5)
+  $tb.Text = ($head.TrimEnd() + $nl + $nl + $pwBlock + $tail).Replace("`r`n", "`n").Replace("`n", $nl); $tb.BackColor = [Drawing.Color]::FromArgb(248, 250, 252)
+  $script:SafeText = ($head.TrimEnd() + $nl + $nl + $tail).Replace("`r`n", "`n").Replace("`n", $nl)
+  $bp = New-Object Windows.Forms.FlowLayoutPanel; $bp.Dock = 'Bottom'; $bp.Height = 56; $bp.FlowDirection = 'RightToLeft'; $bp.Padding = New-Object Windows.Forms.Padding(12)
+  $bClose = New-Object Windows.Forms.Button; $bClose.Text = '닫기'; $bClose.Size = New-Object Drawing.Size(100, 32); $bClose.Add_Click({ $rf.Close() })
+  $bCopy = New-Object Windows.Forms.Button; $bCopy.Text = '기록 복사 (비밀번호 빼고)'; $bCopy.Size = New-Object Drawing.Size(200, 32)
+  $bCopy.Add_Click({ [Windows.Forms.Clipboard]::SetText($script:SafeText); $bCopy.Text = '복사됨 (비밀번호 없음)' })
+  $bp.Controls.Add($bClose); $bp.Controls.Add($bCopy)
+  $rf.Controls.Add($tb); $rf.Controls.Add($warn); $rf.Controls.Add($bp)
+  $script:HasPw = [bool]$pwBlock
+  $rf.Add_Shown({ $tb.SelectionStart = 0; $tb.SelectionLength = 0; $bClose.Focus() })   # 전체 선택된 채로 열리지 않게 (통째 복사 방지)
+  $rf.Add_FormClosing({ if ($script:HasPw -and [Windows.Forms.MessageBox]::Show($rf, '비밀번호를 담당자에게 따로 전할 수 있게 옮겨 적었나요? 닫으면 다시 볼 수 없습니다.', '닫기', 'YesNo', 'Warning') -ne 'Yes') { $_.Cancel = $true } })
+  [void]$rf.ShowDialog()
+  $tb.Clear(); $script:SafeText = $null
+}
+function Format-TestHead([string]$test) {
+  $h = "자체 시험: $test"
+  if (@($script:LastTestFails).Count) { $h += "`r`n■ 자체 시험에서 안 된 것 (자세한 내용: $StateDir 의 최근 로그)"; foreach ($f in $script:LastTestFails) { $h += "`r`n  ✖ $f" } }
+  return $h
+}
+
+# ───────────────────────── 비밀번호 새로 만들기 ─────────────────────────
+function Get-K2Accounts { @(Get-LocalUser -ErrorAction SilentlyContinue | Where-Object { $_.Description -eq 'K2 공유폴더 접속용' } | Sort-Object Name) }
+function Start-PwReset($owner) {
+  $acc = Get-K2Accounts
+  if (-not $acc.Count) { [void][Windows.Forms.MessageBox]::Show($owner, '이 앱이 만든 K2 계정이 없습니다.', '비밀번호 새로 만들기'); return }
+  $names = ($acc | ForEach-Object { $_.Name }) -join ', '
+  $q = "아래 계정의 비밀번호를 모두 새로 만듭니다.`n$names`n`n예전 비밀번호는 바로 못 쓰게 됩니다. 팀원 PC에 저장해 둔 비밀번호도 다시 넣어야 합니다.`n진행할까요?"
+  if ($script:DryRun) { Write-Host "[미리보기] $q"; return }
+  if ([Windows.Forms.MessageBox]::Show($owner, $q, '비밀번호 새로 만들기', 'OKCancel', 'Warning') -ne 'OK') { return }
+  $plain = [ordered]@{}; $failed = @()
+  foreach ($a in $acc) {
+    try {
+      $t = New-ReadablePassword
+      $ss = New-Object System.Security.SecureString; foreach ($ch in $t.ToCharArray()) { $ss.AppendChar($ch) }; $ss.MakeReadOnly()
+      Set-LocalUser -Name $a.Name -Password $ss; $plain[$a.Name] = $t
+    } catch { $failed += "$($a.Name): $($_.Exception.Message)" }
+  }
+  if (-not (Test-Path $StateDir)) { New-Item -ItemType Directory -Path $StateDir | Out-Null }
+  Add-Content -LiteralPath (Join-Path $StateDir '비밀번호_변경.log') -Encoding UTF8 -Value ("{0}  새로 만든 계정: {1}{2}" -f (Get-Date -Format 's'), (@($plain.Keys) -join ', '), $(if ($failed) { '  실패: ' + ($failed -join '; ') } else { '' }))
+  $head = "비밀번호를 새로 만들었습니다 ($($plain.Count)개)" + $(if ($failed) { "`r`n✖ 못 바꾼 계정: " + ($failed -join '; ') } else { '' })
+  $tail = "■ 팀원 PC에 예전 비밀번호가 저장돼 있으면`r`n  제어판 → 자격 증명 관리자 → Windows 자격 증명에서 $env:COMPUTERNAME 항목을 지우고, \\$env:COMPUTERNAME\K2-Shared 를 다시 열어 새 비밀번호를 넣으세요."
+  Show-SecretWindow $head $plain (Get-RoleMap) $tail
+  $plain.Clear()
+}
+
+if ($ResetPw) {
+  Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+  Start-PwReset $null
+  return
+}
+
 if ($Auto) {
   Add-Type -AssemblyName System.Windows.Forms, System.Drawing
   try { $Host.UI.RawUI.WindowTitle = 'K2 공유폴더 · 한번에 적용' } catch { }
@@ -829,7 +904,7 @@ if ($Auto) {
   Write-Host ''
   Write-Host (Format-Plan $plan)
   if ($plan.Errors.Count) {
-    [void][Windows.Forms.MessageBox]::Show("적용할 수 없습니다.`n`n" + ($plan.Errors -join "`n") + "`n`n이미 한 번 적용했다면 실행.bat → 6단계 [되돌리기] 후 다시 하세요.", 'K2 공유폴더 · 한번에 적용', 'OK', 'Warning')
+    [void][Windows.Forms.MessageBox]::Show("적용할 수 없습니다.`n`n" + ($plan.Errors -join "`n") + "`n`n이미 적용된 PC라면 다시 할 필요 없습니다. 바꿀 것은 실행.bat 에서, 비밀번호는 비밀번호_새로만들기.bat 으로 하세요.", 'K2 공유폴더 · 한번에 적용', 'OK', 'Warning')
     return
   }
   $wtxt = if ($plan.Warnings.Count) { "`n`n확인할 것:`n· " + ($plan.Warnings -join "`n· ") } else { '' }
@@ -859,37 +934,17 @@ if ($Auto) {
     $test = Start-SelfTest $cfg.ShareName $plan.Readers[0] $(if ($wf) { $cfg.Writers[$wf] } else { '' }) $wf
   }
 
-  # 결과 창: 비밀번호는 여기서 한 번만 보여 준다
-  $sb = New-Object System.Text.StringBuilder
-  [void]$sb.AppendLine($(if ($ok) { '적용 완료' } else { '적용이 중간에 멈췄습니다. 아래 검은 창의 ✖ 줄을 확인하세요.' }))
-  [void]$sb.AppendLine("자체 시험: $test")
-  [void]$sb.AppendLine('')
-  [void]$sb.AppendLine("팀원이 여는 주소:  \\$env:COMPUTERNAME\$($cfg.ShareName)")
-  [void]$sb.AppendLine('')
-  if ($plain.Count) {
-    [void]$sb.AppendLine('■ 새 아이디와 비밀번호 (이 창을 닫으면 다시 볼 수 없습니다. 각 담당자에게 따로 알려 주세요)')
-    $role = @{ 'k2_read' = '팀 전체 보기용' }
-    foreach ($f in $OwnerFolders) { $w = $cfg.Writers[$f]; if ($w) { $role[$w] = "$f 고치기용" } }
-    foreach ($k in $plain.Keys) { [void]$sb.AppendLine(('  {0,-10}  {1,-14}  {2}' -f $k, $plain[$k], $role[$k])) }
-    [void]$sb.AppendLine('')
-  }
-  if (Test-Path -LiteralPath $RecordFile) { [void]$sb.AppendLine('■ 인수인계 문서 10번 기록'); [void]$sb.AppendLine((Get-Content -LiteralPath $RecordFile -Raw -Encoding UTF8)) }
-  [void]$sb.AppendLine('■ 백업: 화면 오른쪽 아래 트레이의 방패 아이콘이 백업 도우미입니다 (오른쪽 클릭 → 지금 백업·기록 보기)')
-  [void]$sb.AppendLine('■ 남은 일: 허용한 PC와 허용 안 한 PC에서 위 주소를 열어 보기 (방화벽 확인)')
+  # 결과 창: 비밀번호는 여기서 한 번만 보여 준다 ([기록 복사]는 비밀번호 빼고)
+  $head = $(if ($ok) { '적용 완료' } else { '적용이 중간에 멈췄습니다. 아래 검은 창의 ✖ 줄을 확인하세요.' }) + "`r`n" + (Format-TestHead $test) + "`r`n`r`n팀원이 여는 주소:  \\$env:COMPUTERNAME\$($cfg.ShareName)"
+  $role = Get-RoleMap
+  foreach ($f in $OwnerFolders) { $w = $cfg.Writers[$f]; if ($w) { $role[$w] = "$f 고치기용" } }
+  $tail = ''
+  if (Test-Path -LiteralPath $RecordFile) { $tail += "■ 인수인계 문서 10번 기록`r`n" + (Get-Content -LiteralPath $RecordFile -Raw -Encoding UTF8) + "`r`n" }
+  $tail += "■ 백업: 화면 오른쪽 아래 트레이의 방패 아이콘이 백업 도우미입니다 (오른쪽 클릭 → 지금 백업·기록 보기)`r`n"
+  $tail += "■ 변경 기록: 실행.bat → 8단계 '변경 기록'`r`n"
+  $tail += "■ 남은 일: 허용한 PC와 허용 안 한 PC에서 위 주소를 열어 보기 (방화벽 확인)"
+  Show-SecretWindow $head $plain $role $tail
   $plain.Clear()
-
-  $rf = New-Object Windows.Forms.Form; $rf.Text = 'K2 공유폴더 · 결과'; $rf.Size = New-Object Drawing.Size(760, 560); $rf.StartPosition = 'CenterScreen'; $rf.TopMost = $true
-  $rf.Font = New-Object Drawing.Font('Malgun Gothic', 9.5); $rf.BackColor = [Drawing.Color]::White
-  $tb = New-Object Windows.Forms.TextBox; $tb.Multiline = $true; $tb.ReadOnly = $true; $tb.ScrollBars = 'Vertical'; $tb.Dock = 'Fill'; $tb.Font = New-Object Drawing.Font('Consolas', 10.5)
-  $tb.Text = $sb.ToString().Replace("`r`n", "`n").Replace("`n", "`r`n"); $tb.BackColor = [Drawing.Color]::FromArgb(248, 250, 252)
-  $bp = New-Object Windows.Forms.FlowLayoutPanel; $bp.Dock = 'Bottom'; $bp.Height = 56; $bp.FlowDirection = 'RightToLeft'; $bp.Padding = New-Object Windows.Forms.Padding(12)
-  $bClose = New-Object Windows.Forms.Button; $bClose.Text = '닫기'; $bClose.Size = New-Object Drawing.Size(100, 32); $bClose.Add_Click({ $rf.Close() })
-  $bCopy = New-Object Windows.Forms.Button; $bCopy.Text = '전체 복사'; $bCopy.Size = New-Object Drawing.Size(110, 32); $bCopy.Add_Click({ [Windows.Forms.Clipboard]::SetText($tb.Text); $bCopy.Text = '복사됨' })
-  $bp.Controls.Add($bClose); $bp.Controls.Add($bCopy)
-  $rf.Controls.Add($tb); $rf.Controls.Add($bp)
-  $rf.Add_FormClosing({ if ([Windows.Forms.MessageBox]::Show($rf, '비밀번호를 다른 곳에 옮겨 적었나요? 닫으면 다시 볼 수 없습니다.', '닫기', 'YesNo', 'Warning') -ne 'Yes') { $_.Cancel = $true } })
-  [void]$rf.ShowDialog()
-  $tb.Clear()
   return
 }
 
@@ -1318,13 +1373,14 @@ $g6.Controls.Add((New-Label '공유 이름' $FT.Base $CL.Sub), 0, 0); $g6.Contro
 $g6.Controls.Add((New-Label "팀원이 여는 주소 \\$($pc.Name)\<공유 이름> 의 끝부분. 보통 그대로 두세요." $FT.Small $CL.Sub), 2, 0)
 $act = New-Object Windows.Forms.FlowLayoutPanel; $act.Dock = 'Top'; $act.AutoSize = $true; $act.WrapContents = $false; $act.Margin = New-Object Windows.Forms.Padding(0, 0, 0, 10)
 $act.Padding = New-Object Windows.Forms.Padding(0, 0, 0, 10)
-$btnPlan = New-Button '미리보기'; $btnApply = New-Button '적용' $true; $btnTest = New-Button '자체 시험만'; $btnUndo = New-Button '되돌리기'; $btnRec = New-Button '구축 기록 복사'
-foreach ($b in @($btnPlan, $btnApply, $btnTest, $btnUndo, $btnRec)) { $act.Controls.Add($b) }
+$btnPlan = New-Button '미리보기'; $btnApply = New-Button '적용' $true; $btnTest = New-Button '자체 시험만'; $btnUndo = New-Button '되돌리기'; $btnRec = New-Button '구축 기록 복사'; $btnPw = New-Button '비밀번호 새로 만들기'
+foreach ($b in @($btnPlan, $btnApply, $btnTest, $btnPw, $btnUndo, $btnRec)) { $act.Controls.Add($b) }
 $act.Padding = New-Object Windows.Forms.Padding(0, 0, 0, 6)
 $BtnHelp = [ordered]@{
   '미리보기'       = @($btnPlan,  '아무것도 바꾸지 않고, 바뀔 내용 목록만 아래에 보여 줍니다. 먼저 이것부터 보세요.')
   '적용'           = @($btnApply, '목록대로 실제로 설정합니다. 새 아이디 비밀번호를 묻고, 끝나면 자체 시험까지 자동으로 합니다.')
   '자체 시험만'    = @($btnTest,  '이미 만든 공유폴더가 제대로 막혀 있는지 다시 검사만 합니다. 바꾸는 것 없음.')
+  '비밀번호 새로'  = @($btnPw,    'K2 계정 비밀번호를 모두 새로 만들어 한 번만 보여 줍니다. 비밀번호가 새어 나갔을 때 씁니다.')
   '되돌리기'       = @($btnUndo,  '마지막 [적용] 전 상태로 돌려놓습니다. 공유폴더 안 파일은 지우지 않습니다.')
   '구축 기록 복사' = @($btnRec,   '인수인계 문서 10번 칸에 붙일 내용(PC 이름·공유 이름)을 복사합니다.')
 }
@@ -1341,7 +1397,7 @@ $out = New-Object Windows.Forms.TextBox; $out.Multiline = $true; $out.ReadOnly =
 $out.BackColor = [Drawing.Color]::FromArgb(248, 250, 252); $out.BorderStyle = 'FixedSingle'; $out.WordWrap = $true
 $p6.Controls.Add($out); Add-Top $p6 @($g6, $act, $g6b, $lOut)
 $script:OutBox = $out
-if ($script:DryRun) { foreach ($b in @($btnApply, $btnTest, $btnUndo)) { $b.Enabled = $false } }
+if ($script:DryRun) { foreach ($b in @($btnApply, $btnTest, $btnPw, $btnUndo)) { $b.Enabled = $false } }
 
 # ── 7. 규칙 안내 ──
 $p7 = New-Page '운영 규칙' '이 앱이 해 주는 것과, 앞으로 사람이 지켜야 할 약속입니다. 읽기만 하는 화면입니다.' '지켜야 할 약속'
@@ -1618,6 +1674,7 @@ $btnTest.Add_Click({
   $out.Clear(); $form.Cursor = 'WaitCursor'
   try { Start-SelfTest $cfg.ShareName $reader '' '' | Out-Null } finally { $form.Cursor = 'Default' }
 })
+$btnPw.Add_Click({ Start-PwReset $form; Write-Out '비밀번호 새로 만들기를 했습니다 (기록: 비밀번호_변경.log, 비밀번호는 남기지 않음).' })
 $btnUndo.Add_Click({
   $f = Get-LatestRB
   if (-not $f) { Write-Out '되돌릴 적용 기록이 없습니다.'; return }
