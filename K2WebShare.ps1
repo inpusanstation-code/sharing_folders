@@ -170,7 +170,10 @@ namespace K2Web {
               }
               act = "받기"; logPath = RelOf(full);
             } else if (path == "/api/upload" && rq.HttpMethod == "PUT") {
-              string dir = Resolve(Q(q, "p")); string name = Q(q, "name"); if (BadName(name)) throw new Exception("파일 이름에 쓸 수 없는 글자가 있습니다.");
+              string dir = Resolve(Q(q, "p")); string[] segs = Q(q, "name").Replace('\\', '/').Trim('/').Split('/');
+              foreach (string sg in segs) if (BadName(sg)) throw new Exception("이름에 쓸 수 없는 글자가 있습니다: " + sg);
+              string name = segs[segs.Length - 1];
+              for (int k = 0; k < segs.Length - 1; k++) { dir = Path.Combine(dir, segs[k]); if (File.Exists(dir)) throw new Exception("같은 이름의 파일이 있어 폴더를 만들 수 없습니다: " + segs[k]); if (!Directory.Exists(dir)) Directory.CreateDirectory(dir); }
               string dest = Path.Combine(dir, name); bool ow = Q(q, "ow") == "1";
               if (File.Exists(dest) && !ow) { result = Err("exists"); }
               else if (Directory.Exists(dest)) { result = Err("같은 이름의 폴더가 있습니다."); }
@@ -263,9 +266,9 @@ td.s,td.t{color:#64748b;white-space:nowrap}td.a{text-align:right;white-space:now
 <div class="msg" id="lm"></div><button class="pri" id="go" style="width:100%">들어가기</button></div>
 <div id="app" style="display:none">
 <div class="bar"><div class="crumb" id="crumb"></div><span class="badge" id="wb"></span>
-<button id="bUp" class="pri">파일 올리기</button><button id="bMk">새 폴더</button><button id="bRe">새로 고침</button>
-<input type="file" id="fi" multiple style="display:none"></div>
-<div id="drop">여기에 파일을 끌어다 놓으면 이 폴더에 올라갑니다</div><div id="ups"></div>
+<button id="bUp" class="pri">파일 올리기</button><button id="bUpD">폴더 올리기</button><button id="bMk">새 폴더</button><button id="bRe">새로 고침</button>
+<input type="file" id="fi" multiple style="display:none"><input type="file" id="fd" webkitdirectory multiple style="display:none"></div>
+<div id="drop">여기에 파일이나 폴더를 끌어다 놓으면 이 폴더에 올라갑니다 (여러 개 가능)</div><div id="ups"></div>
 <div class="card"><table><thead><tr><th>이름</th><th>크기</th><th>바꾼 때</th><th></th></tr></thead><tbody id="tb"></tbody></table></div>
 </div></main>
 <script>
@@ -279,7 +282,7 @@ function start(u){$('login').style.display='none';$('app').style.display='';$('o
 function go(p){api('GET','/api/list?p='+enc(p)).then(function(r){if(!r.ok){if(r.err=='login')return showLogin();alert(r.err);if(p)go('');return}
 cur=r.p;canW=r.w;location.hash=enc(cur);var segs=cur?cur.split('/'):[];var h='<a data-p="">K2-Shared</a>',acc='';
 segs.forEach(function(s){acc=acc?acc+'/'+s:s;h+=' / <a data-p="'+esc(acc)+'">'+esc(s)+'</a>'});$('crumb').innerHTML=h;
-$('wb').textContent=canW?'올리기·고치기 가능':'보기만';$('wb').className='badge'+(canW?' w':'');['bUp','bMk'].forEach(function(b){$(b).style.display=canW?'':'none'});$('drop').style.display=canW?'block':'none';
+$('wb').textContent=canW?'올리기·고치기 가능':'보기만';$('wb').className='badge'+(canW?' w':'');['bUp','bUpD','bMk'].forEach(function(b){$(b).style.display=canW?'':'none'});$('drop').style.display=canW?'block':'none';
 var rows='';if(cur)rows+='<tr><td class="n" colspan="4"><a data-p="'+esc(segs.slice(0,-1).join('/'))+'">↑ 위 폴더로</a></td></tr>';
 r.items.forEach(function(it){var fp=cur?cur+'/'+it.n:it.n;var act=canW&&cur?'<button class="lnk" data-r="'+esc(fp)+'">이름 바꾸기</button><button class="lnk del" data-x="'+esc(fp)+'" data-d="'+(it.d?1:0)+'">지우기</button>':'';
 rows+='<tr><td class="n">'+(it.d?'<a data-p="'+esc(fp)+'">📁 '+esc(it.n)+'</a>':'<a href="/dl?p='+enc(fp)+'">📄 '+esc(it.n)+'</a>')+'</td><td class="s">'+(it.d?'':sz(it.s))+'</td><td class="t">'+it.t+'</td><td class="a">'+act+'</td></tr>'});
@@ -288,21 +291,30 @@ document.addEventListener('click',function(e){var t=e.target.closest('[data-p],[
 if(t.hasAttribute('data-p')){e.preventDefault();go(t.getAttribute('data-p'))}
 else if(t.hasAttribute('data-r')){var p=t.getAttribute('data-r'),old=p.split('/').pop(),n=prompt('새 이름',old);if(!n||n==old)return;api('POST','/api/rename?p='+enc(p)+'&to='+enc(n)).then(function(r){if(!r.ok)alert(r.err);go(cur)})}
 else if(t.hasAttribute('data-x')){var p=t.getAttribute('data-x');if(!confirm((t.getAttribute('data-d')=='1'?'폴더와 그 안의 모든 파일':'이 파일')+'을 지웁니다. 되돌릴 수 없습니다.\n\n'+p))return;api('POST','/api/delete?p='+enc(p)).then(function(r){if(!r.ok)alert(r.err);go(cur)})}});
-function upload(files){var list=Array.prototype.slice.call(files),dir=cur;(function next(){var f=list.shift();if(!f){go(cur);return}send(f,dir,'0',next)})()}
-function send(f,dir,ow,done){var row=document.createElement('div');row.className='up';row.innerHTML=esc(f.name)+' <progress max="100" value="0"></progress> <span></span>';$('ups').appendChild(row);
-var x=new XMLHttpRequest();x.open('PUT','/api/upload?p='+enc(dir)+'&name='+enc(f.name)+'&ow='+ow);x.setRequestHeader('X-K2','1');
+function upload(items){var list=items.slice(),dir=cur,total=list.length,done=0,fail=0,owAll=null;if(!total)return;
+var st=document.createElement('div');st.className='up';$('ups').appendChild(st);
+function upd(){st.textContent='올리는 중 '+done+' / '+total+(fail?'  (실패 '+fail+')':'')}upd();
+(function next(){var it=list.shift();if(!it){st.textContent='끝: '+(done-fail)+'개 올림'+(fail?', '+fail+'개 실패 (아래 빨간 줄)':'');setTimeout(function(){st.remove()},6000);go(cur);return}
+send(it.f,it.p,dir,owAll?'1':'0',function(r){if(r=='exists'){if(owAll===null)owAll=confirm('이미 있는 파일이 있습니다: '+it.p+'\n\n[확인] 이번에 올리는 것 중 같은 이름은 모두 덮어쓰기\n[취소] 같은 이름은 건너뛰기');
+if(owAll){list.unshift(it);next();return}done++;upd();next();return}done++;if(!r)fail++;upd();next()})})()}
+function send(f,path,dir,ow,cb){var row=document.createElement('div');row.className='up';row.innerHTML=esc(path)+' <progress max="100" value="0"></progress> <span></span>';$('ups').appendChild(row);
+var x=new XMLHttpRequest();x.open('PUT','/api/upload?p='+enc(dir)+'&name='+enc(path)+'&ow='+ow);x.setRequestHeader('X-K2','1');
 x.upload.onprogress=function(e){if(e.lengthComputable)row.querySelector('progress').value=e.loaded*100/e.total};
 x.onload=function(){var r={};try{r=JSON.parse(x.responseText)}catch(e){}
-if(r.ok){row.querySelector('span').textContent='완료';setTimeout(function(){row.remove()},2500);done()}
-else if(r.err=='exists'){row.remove();if(confirm('"'+f.name+'" 이(가) 이미 있습니다. 덮어쓸까요?'))send(f,dir,'1',done);else done()}
-else{row.querySelector('span').textContent='실패: '+(r.err||x.status);done()}};x.onerror=function(){row.querySelector('span').textContent='실패: 연결 끊김';done()};x.send(f)}
-$('go').onclick=login;$('p').onkeydown=function(e){if(e.key=='Enter')login()};$('u').onkeydown=function(e){if(e.key=='Enter')$('p').focus()};
+if(r.ok){row.remove();cb(true)}else if(r.err=='exists'){row.remove();cb('exists')}
+else{row.style.color='#dc2626';row.querySelector('span').textContent='실패: '+(r.err||x.status);cb(false)}};
+x.onerror=function(){row.style.color='#dc2626';row.querySelector('span').textContent='실패: 연결 끊김';cb(false)};x.send(f)}
+function fromInput(fl){var a=[];for(var i=0;i<fl.length;i++){a.push({f:fl[i],p:fl[i].webkitRelativePath||fl[i].name})}return a}
+function readEntry(en,pre,out){return new Promise(function(res){if(en.isFile){en.file(function(f){out.push({f:f,p:pre+f.name});res()},function(){res()})}
+else if(en.isDirectory){var rd=en.createReader(),all=[];(function more(){rd.readEntries(function(es){if(!es.length){Promise.all(all.map(function(e){return readEntry(e,pre+en.name+'/',out)})).then(res);return}all=all.concat(Array.prototype.slice.call(es));more()},function(){res()})})()}else res()})}
+function fromDrop(dt){var out=[],ps=[];if(dt.items&&dt.items.length&&dt.items[0].webkitGetAsEntry){for(var i=0;i<dt.items.length;i++){var en=dt.items[i].webkitGetAsEntry();if(en)ps.push(readEntry(en,'',out))}return Promise.all(ps).then(function(){return out})}
+return Promise.resolve(fromInput(dt.files))}$('go').onclick=login;$('p').onkeydown=function(e){if(e.key=='Enter')login()};$('u').onkeydown=function(e){if(e.key=='Enter')$('p').focus()};
 $('out').onclick=function(){api('POST','/api/logout').then(function(){showLogin()})};$('bRe').onclick=function(){go(cur)};
-$('bUp').onclick=function(){$('fi').click()};$('fi').onchange=function(){upload(this.files);this.value=''};
+$('bUp').onclick=function(){$('fi').click()};$('fi').onchange=function(){upload(fromInput(this.files));this.value=''};$('bUpD').onclick=function(){$('fd').click()};$('fd').onchange=function(){upload(fromInput(this.files));this.value=''};
 $('bMk').onclick=function(){var n=prompt('새 폴더 이름');if(!n)return;api('POST','/api/mkdir?p='+enc(cur)+'&name='+enc(n)).then(function(r){if(!r.ok)alert(r.err);go(cur)})};
 var dz=$('drop');['dragenter','dragover'].forEach(function(ev){document.addEventListener(ev,function(e){e.preventDefault();if(canW)dz.classList.add('on')})});
 ['dragleave','drop'].forEach(function(ev){document.addEventListener(ev,function(e){e.preventDefault();dz.classList.remove('on')})});
-document.addEventListener('drop',function(e){if(canW&&e.dataTransfer.files.length)upload(e.dataTransfer.files)});
+document.addEventListener('drop',function(e){if(canW&&e.dataTransfer&&e.dataTransfer.items.length)fromDrop(e.dataTransfer).then(upload)});
 api('GET','/api/me').then(function(r){if(r.ok)start(r.user);else showLogin()});
 </script></body></html>
 '@
