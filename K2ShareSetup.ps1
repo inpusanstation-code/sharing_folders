@@ -1533,6 +1533,174 @@ $btnAuOn.Add_Click({
 })
 Update-AuditUi
 
+# ── 9. 계정·권한 관리 ──
+$p9 = New-Page '계정 · 권한 관리' '이미 적용한 뒤에 아이디 비밀번호를 바꾸고, 폴더마다 고칠 수 있는 아이디를 바꿉니다.' '비밀번호·권한 바꾸기'
+$h9 = New-Help ("위 표에서 아이디를 고르고 아래 버튼을 누르면 그 아이디만 바뀝니다. 바꾼 비밀번호는 저장하지 않으니 담당자에게 따로 알려 주세요.`n" +
+  "폴더 담당을 바꾸면 그 폴더 권한만 다시 정합니다 (파일은 그대로). 팀원이 접속이 안 된다고 하면 [로그인 점검]부터 누르세요.")
+$acGrid = New-Object Windows.Forms.DataGridView
+$acGrid.Dock = 'Top'; $acGrid.Height = 196; $acGrid.ReadOnly = $true; $acGrid.AllowUserToAddRows = $false; $acGrid.AllowUserToDeleteRows = $false; $acGrid.AllowUserToResizeRows = $false
+$acGrid.RowHeadersVisible = $false; $acGrid.SelectionMode = 'FullRowSelect'; $acGrid.MultiSelect = $false; $acGrid.BackgroundColor = [Drawing.Color]::White; $acGrid.BorderStyle = 'FixedSingle'
+$acGrid.AutoSizeColumnsMode = 'Fill'; $acGrid.EnableHeadersVisualStyles = $false; $acGrid.ColumnHeadersHeight = 30; $acGrid.ColumnHeadersHeightSizeMode = 'DisableResizing'; $acGrid.RowTemplate.Height = 24
+$acGrid.ColumnHeadersDefaultCellStyle.BackColor = [Drawing.Color]::FromArgb(241, 245, 249); $acGrid.ColumnHeadersDefaultCellStyle.Font = $FT.Bold
+$acGrid.DefaultCellStyle.SelectionBackColor = [Drawing.Color]::FromArgb(219, 234, 254); $acGrid.DefaultCellStyle.SelectionForeColor = $CL.Txt
+$acGrid.GridColor = $CL.Line; $acGrid.CellBorderStyle = 'SingleHorizontal'; $acGrid.Margin = New-Object Windows.Forms.Padding(0, 0, 0, 8)
+foreach ($col in @(@('아이디', 16), @('고칠 수 있는 폴더', 34), @('상태', 18), @('비밀번호 바꾼 날', 32))) {
+  $gc = New-Object Windows.Forms.DataGridViewTextBoxColumn; $gc.HeaderText = $col[0]; $gc.Name = $col[0]; $gc.FillWeight = $col[1]; $gc.SortMode = 'NotSortable'; [void]$acGrid.Columns.Add($gc)
+}
+$acRow = New-Object Windows.Forms.FlowLayoutPanel; $acRow.AutoSize = $true; $acRow.WrapContents = $false; $acRow.Margin = New-Object Windows.Forms.Padding(0, 0, 0, 4)
+$btnPwSet = New-Button '비밀번호 직접 정하기'; $btnPwGen = New-Button '자동으로 새로 만들기'; $btnUnlock = New-Button '잠금 풀기'; $btnOnOff = New-Button '사용 끄기'; $btnNewAcc = New-Button '새 아이디'
+$acRow.Controls.AddRange(@($btnPwSet, $btnPwGen, $btnUnlock, $btnOnOff, $btnNewAcc))
+$Tip.SetToolTip($btnPwSet, '고른 아이디의 비밀번호를 내가 정한 것으로 바꿉니다'); $Tip.SetToolTip($btnPwGen, '고른 아이디의 비밀번호를 자동으로 만들어 한 번만 보여 줍니다')
+$Tip.SetToolTip($btnUnlock, '비밀번호를 여러 번 틀려 잠긴 아이디를 풉니다'); $Tip.SetToolTip($btnOnOff, '고른 아이디를 못 쓰게 끄거나 다시 켭니다 (지우지는 않음)'); $Tip.SetToolTip($btnNewAcc, '새 아이디를 만들어 팀(K2_Team)에 넣습니다')
+
+$lOwn = New-Label '폴더별로 고칠 수 있는 아이디' $FT.Bold $CL.Txt; $lOwn.Margin = New-Object Windows.Forms.Padding(0, 10, 0, 4)
+$ownGrid = New-Grid 4; $ownGrid.Margin = New-Object Windows.Forms.Padding(0, 0, 0, 6)
+foreach ($w in 130, 150, 130, 150) { [void]$ownGrid.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('Absolute', $w))) }
+$OwnCombos = [ordered]@{}; $i = 0
+foreach ($f in $OwnerFolders) {
+  $lf = New-Label $f $FT.Base $CL.Sub; $lf.Margin = New-Object Windows.Forms.Padding(0, 6, 4, 2)
+  $cb = New-Object Windows.Forms.ComboBox; $cb.DropDownStyle = 'DropDownList'; $cb.Width = 140; $cb.Margin = New-Object Windows.Forms.Padding(0, 2, 14, 2)
+  $ownGrid.Controls.Add($lf, ($i % 2) * 2, [int][Math]::Floor($i / 2)); $ownGrid.Controls.Add($cb, ($i % 2) * 2 + 1, [int][Math]::Floor($i / 2)); $OwnCombos[$f] = $cb; $i++
+}
+$own2 = New-Object Windows.Forms.FlowLayoutPanel; $own2.AutoSize = $true; $own2.WrapContents = $false; $own2.Margin = New-Object Windows.Forms.Padding(0, 0, 0, 4)
+$btnOwnApply = New-Button '폴더 담당 바꾸기' $true; $btnDiag = New-Button '로그인 점검'
+$own2.Controls.AddRange(@($btnOwnApply, $btnDiag))
+$Tip.SetToolTip($btnOwnApply, '위에서 바꾼 폴더만 권한을 다시 정합니다. (없음) = 관리자만 고침'); $Tip.SetToolTip($btnDiag, '팀원 로그인이 왜 안 되는지 Windows 기록과 설정을 봅니다 (바꾸는 것 없음)')
+$acOut = New-Object Windows.Forms.TextBox; $acOut.Multiline = $true; $acOut.ReadOnly = $true; $acOut.ScrollBars = 'Vertical'; $acOut.Font = $FT.Mono; $acOut.Dock = 'Top'; $acOut.Height = 118
+$acOut.BackColor = [Drawing.Color]::FromArgb(248, 250, 252); $acOut.BorderStyle = 'FixedSingle'
+Add-Top $p9 @($h9, $acGrid, $acRow, $lOwn, $ownGrid, $own2, $acOut)
+
+function Get-FolderWriter([string]$f) {
+  $p = Join-Path $Root $f; if (-not (Test-Path -LiteralPath $p)) { return '' }
+  foreach ($r in (Get-Acl -LiteralPath $p).Access) {
+    if (-not $r.IsInherited -and $r.PropagationFlags -eq 'InheritOnly' -and ($r.FileSystemRights -band [Security.AccessControl.FileSystemRights]::Modify) -eq [Security.AccessControl.FileSystemRights]::Modify) {
+      return ($r.IdentityReference.Value -split '\\')[-1]
+    }
+  }
+  return ''
+}
+function Get-AccLock([string]$n) { try { return [bool](Get-CimInstance Win32_UserAccount -Filter "LocalAccount=True AND Name='$n'").Lockout } catch { return $false } }
+function Update-AccUi {
+  $acGrid.Rows.Clear()
+  if ($script:DryRun -or -not $IsAdmin) {
+    $acOut.Text = '계정·권한 관리는 관리자 권한으로 연 앱에서만 됩니다. 실행.bat 으로 여세요.'
+    foreach ($b in @($btnPwSet, $btnPwGen, $btnUnlock, $btnOnOff, $btnNewAcc, $btnOwnApply, $btnDiag)) { $b.Enabled = $false }; return
+  }
+  $writers = @{}; foreach ($f in $OwnerFolders) { $w = Get-FolderWriter $f; if ($w) { if (-not $writers.ContainsKey($w)) { $writers[$w] = @() }; $writers[$w] += $f } }
+  $script:AccList = @(Get-K2Accounts)
+  foreach ($a in $script:AccList) {
+    $st = if (-not $a.Enabled) { '꺼짐' } elseif (Get-AccLock $a.Name) { '잠김 (비밀번호 여러 번 틀림)' } else { '사용 중' }
+    $role = if ($writers[$a.Name]) { ($writers[$a.Name] -join ', ') } else { '(보기만)' }
+    $i = $acGrid.Rows.Add($a.Name, $role, $st, $(if ($a.PasswordLastSet) { $a.PasswordLastSet.ToString('yyyy-MM-dd HH:mm') } else { '-' }))
+    if ($st -ne '사용 중') { $acGrid.Rows[$i].Cells[2].Style.ForeColor = $CL.Bad }
+  }
+  $names = @('(없음)') + @($script:AccList | ForEach-Object { $_.Name })
+  foreach ($f in $OwnerFolders) {
+    $cb = $OwnCombos[$f]; $cb.Items.Clear(); [void]$cb.Items.AddRange($names)
+    $cur = Get-FolderWriter $f; $cb.SelectedIndex = [Math]::Max(0, $cb.Items.IndexOf($(if ($cur) { $cur } else { '(없음)' }))); $cb.Tag = $cb.Text
+  }
+  if (-not $script:AccList.Count) { $acOut.Text = '아직 K2 아이디가 없습니다. 6단계 [적용]을 먼저 하세요.' }
+}
+function Get-SelAcc {
+  if ($acGrid.SelectedRows.Count -eq 0) { [void][Windows.Forms.MessageBox]::Show($form, '위 표에서 아이디를 먼저 고르세요.', '계정 관리'); return $null }
+  return [string]$acGrid.SelectedRows[0].Cells[0].Value
+}
+function Set-AccPw([string]$n, [securestring]$ss) {
+  Set-LocalUser -Name $n -Password $ss
+  try { $u = [ADSI]"WinNT://$env:COMPUTERNAME/$n,user"; if ($u.IsAccountLocked) { $u.IsAccountLocked = $false; $u.SetInfo() } } catch { }
+  Add-Content -LiteralPath (Join-Path $StateDir '비밀번호_변경.log') -Encoding UTF8 -Value ("{0}  {1} 비밀번호 바꿈 (값은 남기지 않음)" -f (Get-Date -Format 's'), $n)
+}
+$btnPwSet.Add_Click({
+  $n = Get-SelAcc; if (-not $n) { return }
+  $ss = Read-PasswordBox $n "'$n' 의 새 비밀번호를 정하세요 (8자 이상). 바꾸면 예전 비밀번호는 바로 못 씁니다."
+  if (-not $ss) { return }
+  try { Set-AccPw $n $ss; $acOut.Text = "'$n' 비밀번호를 바꿨습니다. 담당자에게 따로 알려 주세요.`r`n그 팀원 PC에 예전 비밀번호가 기억돼 있으면, 연결 앱에서 [연결 끊기] 후 새 비밀번호로 다시 연결하면 됩니다."; Update-AccUi }
+  catch { $acOut.Text = "바꾸지 못했습니다: $($_.Exception.Message)  (비밀번호 규칙: 길이·복잡도를 확인하세요)" }
+})
+$btnPwGen.Add_Click({
+  $n = Get-SelAcc; if (-not $n) { return }
+  if (-not (Ask "'$n' 의 비밀번호를 자동으로 새로 만들까요? 예전 비밀번호는 바로 못 씁니다." '비밀번호')) { return }
+  try {
+    $t = New-ReadablePassword; $ss = New-Object System.Security.SecureString; foreach ($ch in $t.ToCharArray()) { $ss.AppendChar($ch) }; $ss.MakeReadOnly()
+    Set-AccPw $n $ss; $pl = [ordered]@{ $n = $t }
+    Show-SecretWindow "'$n' 비밀번호를 새로 만들었습니다" $pl (Get-RoleMap) "■ 그 팀원 PC에서는 연결 앱 [연결 끊기] 후 새 비밀번호로 다시 연결하세요."
+    $pl.Clear(); $t = $null; Update-AccUi; $acOut.Text = "'$n' 비밀번호를 새로 만들었습니다."
+  } catch { $acOut.Text = "바꾸지 못했습니다: $($_.Exception.Message)" }
+})
+$btnUnlock.Add_Click({
+  $n = Get-SelAcc; if (-not $n) { return }
+  try { $u = [ADSI]"WinNT://$env:COMPUTERNAME/$n,user"; $u.IsAccountLocked = $false; $u.SetInfo(); $acOut.Text = "'$n' 잠금을 풀었습니다."; Update-AccUi }
+  catch { $acOut.Text = "잠금을 풀지 못했습니다: $($_.Exception.Message)" }
+})
+$btnOnOff.Add_Click({
+  $n = Get-SelAcc; if (-not $n) { return }
+  $u = Get-LocalUser -Name $n
+  if ($u.Enabled) { if (-not (Ask "'$n' 을(를) 못 쓰게 끕니다 (지우지는 않음). 끌까요?" '사용 끄기')) { return }; Disable-LocalUser -Name $n; $acOut.Text = "'$n' 을(를) 껐습니다." }
+  else { Enable-LocalUser -Name $n; $acOut.Text = "'$n' 을(를) 다시 켰습니다." }
+  Update-AccUi
+})
+$acGrid.Add_SelectionChanged({ if ($acGrid.SelectedRows.Count) { $btnOnOff.Text = $(if ([string]$acGrid.SelectedRows[0].Cells[2].Value -eq '꺼짐') { '사용 켜기' } else { '사용 끄기' }) } })
+$btnNewAcc.Add_Click({
+  $n = [Microsoft.VisualBasic.Interaction]::InputBox('새 아이디 (영문·숫자·_ , 20자 이내). 예) k2_st2b', '새 아이디', 'k2_')
+  if (-not $n) { return }
+  if (-not (Test-AccountName $n)) { $acOut.Text = '아이디는 영문·숫자·_ . - 만, 20자 이내로 정하세요.'; return }
+  if (Get-LocalUser -Name $n -ErrorAction SilentlyContinue) { $acOut.Text = "'$n' 은(는) 이미 있습니다."; return }
+  $ss = Read-PasswordBox $n "새 아이디 '$n' 의 비밀번호를 정하세요."
+  if (-not $ss) { return }
+  try {
+    New-LocalUser -Name $n -Password $ss -PasswordNeverExpires -AccountNeverExpires -Description 'K2 공유폴더 접속용' | Out-Null
+    Add-LocalGroupMember -Group $TeamGroup -Member $n
+    $acOut.Text = "'$n' 을(를) 만들고 팀에 넣었습니다 (모든 폴더 보기 가능). 고칠 폴더를 주려면 아래에서 담당으로 고르고 [폴더 담당 바꾸기]."; Update-AccUi
+  } catch { $acOut.Text = "만들지 못했습니다: $($_.Exception.Message)" }
+})
+$btnOwnApply.Add_Click({
+  $chg = @($OwnerFolders | Where-Object { $OwnCombos[$_].Text -ne $OwnCombos[$_].Tag })
+  if (-not $chg.Count) { $acOut.Text = '바뀐 폴더가 없습니다. 폴더 옆 칸에서 담당 아이디를 바꾼 뒤 누르세요.'; return }
+  $desc = ($chg | ForEach-Object { "$_ : $($OwnCombos[$_].Tag) → $($OwnCombos[$_].Text)" }) -join "`n"
+  if (-not (Ask "아래 폴더의 고치기 권한을 바꿉니다 (파일은 그대로).`n`n$desc" '폴더 담당 바꾸기')) { return }
+  $script:RB = [pscustomobject]@{ AclBefore = [pscustomobject]@{} }   # 권한 함수용 임시
+  $log = @()
+  foreach ($f in $chg) {
+    $w = $OwnCombos[$f].Text; if ($w -eq '(없음)') { $w = '' }
+    try { Set-K2Acl @{ Path = (Join-Path $Root $f); T = 'Sub'; W = $w }; $log += "✔ $f : $(if ($w) { "$w 가 고침" } else { '관리자만 고침' })" }
+    catch { $log += "✖ $f : $($_.Exception.Message)" }
+  }
+  Add-Content -LiteralPath (Join-Path $StateDir '권한_변경.log') -Encoding UTF8 -Value ("{0}`r`n{1}" -f (Get-Date -Format 's'), ($log -join "`r`n"))
+  $acOut.Text = ($log -join "`r`n"); Update-AccUi
+})
+$btnDiag.Add_Click({
+  $form.Cursor = 'WaitCursor'; $o = New-Object System.Collections.ArrayList
+  try {
+    [void]$o.Add('■ 팀원 로그인 점검 (바꾸는 것 없음)')
+    $fg = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -ErrorAction SilentlyContinue).forceguest
+    [void]$o.Add($(if ($fg -eq 1) { '✖ 로컬 계정을 모두 손님으로 처리하는 설정이 켜져 있습니다 (forceguest=1). 이러면 k2 아이디로 들어올 수 없습니다.' } else { '✔ 로컬 계정 로그인 방식: 정상 (forceguest 꺼짐)' }))
+    $tmp = Join-Path $env:TEMP ('k2_rights_' + (Get-Random) + '.inf')
+    & secedit /export /cfg $tmp /areas USER_RIGHTS | Out-Null
+    $deny = (Get-Content -LiteralPath $tmp -ErrorAction SilentlyContinue | Where-Object { $_ -like 'SeDenyNetworkLogonRight*' }) -join ''
+    Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    if ($deny -match 'S-1-5-113|S-1-5-114|K2_Team|k2_') { [void]$o.Add("✖ '네트워크에서 이 컴퓨터 액세스 거부' 정책에 로컬 계정이 들어 있습니다: $($deny -replace '^SeDenyNetworkLogonRight\s*=\s*','')") }
+    else { [void]$o.Add('✔ 네트워크 로그인 거부 정책: k2 계정·로컬 계정 없음') }
+    $sh = Get-SmbShare -Name 'K2-Shared' -ErrorAction SilentlyContinue
+    [void]$o.Add($(if ($sh) { '✔ 공유 K2-Shared 있음' } else { '✖ 공유 K2-Shared 없음' }))
+    foreach ($a in @(Get-K2Accounts)) { if (-not $a.Enabled) { [void]$o.Add("✖ $($a.Name) 꺼져 있음") } elseif (Get-AccLock $a.Name) { [void]$o.Add("✖ $($a.Name) 잠김 → [잠금 풀기]") } }
+    $why = @{ '0xc000006a' = '비밀번호 틀림'; '0xc0000064' = '없는 아이디'; '0xc000015b' = '네트워크 로그인 금지 정책'; '0xc0000072' = '계정 꺼짐'; '0xc0000234' = '계정 잠김'
+      '0xc0000071' = '비밀번호 만료'; '0xc0000224' = '비밀번호 바꿔야 함'; '0xc0000413' = '인증 방화벽'; '0xc000006e' = '계정 제한(빈 비밀번호 등)'; '0xc0000070' = 'PC 제한' }
+    $ev = @(); try { $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4625; StartTime = (Get-Date).AddHours(-6) } -MaxEvents 200 -ErrorAction Stop) } catch { }
+    $rows = @(foreach ($e in $ev) { $d = @{}; foreach ($x in ([xml]$e.ToXml()).Event.EventData.Data) { $d[[string]$x.Name] = [string]$x.'#text' }
+      if ($d['TargetUserName'] -like 'k2_*') { $sub = $d['SubStatus'].ToLower(); if ($sub -eq '0x0') { $sub = $d['Status'].ToLower() }
+        '  {0}  {1,-10} {2,-15} ← {3}' -f $e.TimeCreated.ToString('MM-dd HH:mm:ss'), $d['TargetUserName'], $(if ($why[$sub]) { $why[$sub] } else { $sub }), $d['IpAddress'] } })
+    [void]$o.Add('')
+    if ($rows.Count) { [void]$o.Add("■ 최근 6시간 k2 로그인 실패 $($rows.Count)건 (최신이 위)"); $rows | Select-Object -First 15 | ForEach-Object { [void]$o.Add($_) } }
+    else { [void]$o.Add('■ 최근 6시간 k2 로그인 실패 기록 없음 (기록이 꺼져 있을 수도 있음)') }
+    [void]$o.Add('')
+    [void]$o.Add('※ 비밀번호 틀림 → [비밀번호 직접 정하기]로 다시 정하고 담당자에게 알려 주세요. 정책·손님 설정이 원인이면 PC 보안 설정이라 팀장님이 직접 판단해 바꿔야 합니다.')
+  } catch { [void]$o.Add('점검 중 오류: ' + $_.Exception.Message) }
+  finally { $form.Cursor = 'Default' }
+  $acOut.Text = ($o -join "`r`n")
+})
+Add-Type -AssemblyName Microsoft.VisualBasic
+Update-AccUi
+
 # 단계 버튼
 $navBtns = @()
 for ($i = 0; $i -lt $pages.Count; $i++) {
@@ -1591,6 +1759,7 @@ function Show-Page([int]$i) {
   if ($i -eq 5 -and $out.TextLength -eq 0) { Show-Plan | Out-Null }
   if ($i -eq 4) { Update-BackupMgr }
   if ($i -eq 7) { Update-AuditUi }
+  if ($i -eq 8) { Update-AccUi }
 }
 $btnPrev.Add_Click({ Show-Page ($script:Cur - 1) }); $btnNext.Add_Click({ Show-Page ($script:Cur + 1) })
 
