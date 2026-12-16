@@ -1,5 +1,5 @@
 {
-    "version":  "1.3",
+    "version":  "1.4",
     "date":  "2026-12-16",
     "files":  {
                   "K2ShareSetup.ps1":  "67ee2f70812763510014194b10c1ba35fd1b550dc242e6bf983328befe2fe6d3",
@@ -10,6 +10,8 @@
                   "한번에_적용.bat":  "4a37b321d3a47469c3430ef676db551cfead7e8ae794b5ac76878ac7755eee0b",
                   "미리보기_시험.bat":  "6bcc76b0ff022ac2133e2833070f82c278227ffe63eee398c49be2af5452e7ef",
                   "비밀번호_새로만들기.bat":  "29b1950b1d1110e39a0333313c9c84b82b815da0d1f3954a02f8ee6f520fee38",
-                  "접속_점검.bat":  "e076f6a25371be4ab4f7b36954306f71ed1aa17516f7e5801f46e114d2d4638f"
+                  "접속_점검.bat":  "e076f6a25371be4ab4f7b36954306f71ed1aa17516f7e5801f46e114d2d4638f",
+                  "K2Connect.ps1":  "b21ece5f32fa69c399246fa09ef2cd0782d264f43dd2c60b266adc45c2e1ec62",
+                  "공유폴더_연결.bat":  "0fdcfbc49235aaeb85b2a4ae6bafe7a63784cb600ab3e3430244d52a33fc4d30"
               }
 }

@@ -12,7 +12,7 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 
 # ── 설정 (연결_설정.txt: '이름 = 값') ──
-$Conf = @{ '서버' = ''; 'IP' = ''; '공유' = 'K2-Shared' }
+$Conf = @{ '서버' = ''; 'IP' = ''; '공유' = 'K2-Shared'; '웹포트' = '8090' }
 $cf = Join-Path $ScriptDir '연결_설정.txt'
 if (Test-Path -LiteralPath $cf) {
   foreach ($ln in (Get-Content -LiteralPath $cf -Encoding UTF8)) { if ($ln -match '^\s*([^#=]+?)\s*=\s*(.*?)\s*$') { $Conf[$matches[1]] = $matches[2] } }
@@ -48,8 +48,8 @@ public static bool SaveCred(string target, string user, string pw) {
 }
 '@
 
-function Test-Port([string]$h, [int]$ms = 1500) {
-  try { $c = New-Object Net.Sockets.TcpClient; $t = $c.ConnectAsync($h, 445); $ok = $t.Wait($ms) -and $c.Connected; $c.Close(); return $ok } catch { return $false }
+function Test-Port([string]$h, [int]$ms = 1500, [int]$port = 445) {
+  try { $c = New-Object Net.Sockets.TcpClient; $t = $c.ConnectAsync($h, $port); $ok = $t.Wait($ms) -and $c.Connected; $c.Close(); return $ok } catch { return $false }
 }
 function Get-Addrs { @(@($Conf['서버'], $Conf['IP']) | Where-Object { $_ } | Select-Object -Unique) }
 function Get-FreeDrive { foreach ($l in 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T') { if (-not (Test-Path "${l}:\")) { return "${l}:" } }; return $null }
@@ -75,6 +75,34 @@ function Disconnect-All {
   }
 }
 
+# ── 저장소에서 업데이트 (공개 저장소 raw 파일 + version.json 의 SHA256 확인) ──
+$K2RepoRaw = 'https://raw.githubusercontent.com/inpusanstation-code/sharing_folders/main/'
+function Get-K2Bytes([string]$url, [int]$timeout = 8000) {
+  try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
+  $rq = [Net.HttpWebRequest]::Create($url + '?t=' + [DateTime]::UtcNow.Ticks); $rq.Timeout = $timeout; $rq.ReadWriteTimeout = 60000; $rq.Headers['Cache-Control'] = 'no-cache'; $rq.UserAgent = 'K2-Updater'
+  $rs = $rq.GetResponse(); try { $ms = New-Object IO.MemoryStream; $rs.GetResponseStream().CopyTo($ms); return $ms.ToArray() } finally { $rs.Close() }
+}
+function Get-K2Manifest { return ([Text.Encoding]::UTF8.GetString((Get-K2Bytes ($K2RepoRaw + 'version.json') 5000)).TrimStart([char]0xFEFF) | ConvertFrom-Json) }
+function Get-K2Sha([byte[]]$b) { return (-join ([Security.Cryptography.SHA256]::Create().ComputeHash($b) | ForEach-Object { $_.ToString('x2') })) }
+function Get-K2FileSha([string]$p) { if (-not (Test-Path -LiteralPath $p)) { return '' }; return (Get-K2Sha ([IO.File]::ReadAllBytes($p))) }
+function Get-K2LocalVersion([string]$dir) { $f = Join-Path $dir 'version.txt'; if (Test-Path -LiteralPath $f) { return ([string](Get-Content -LiteralPath $f -TotalCount 1)).Trim() }; return '' }
+function Get-K2Pending($m, [string]$dir, [string[]]$only) {
+  return @($m.files.PSObject.Properties | Where-Object { (-not $only -or $only -contains $_.Name) -and (Get-K2FileSha (Join-Path $dir $_.Name)) -ne $_.Value } | ForEach-Object { $_.Name })
+}
+function Install-K2Update($m, [string]$dir, [string[]]$names) {
+  $got = @{}
+  foreach ($n in $names) {   # 전부 받아서 확인한 뒤에만 바꿈
+    $b = Get-K2Bytes ($K2RepoRaw + [Uri]::EscapeDataString($n)) 15000
+    if ((Get-K2Sha $b) -ne $m.files.$n) { throw "$n 받은 내용이 목록과 다릅니다 (저장소가 막 바뀌었을 수 있으니 몇 분 뒤 다시 하세요)" }
+    $got[$n] = $b
+  }
+  foreach ($n in $names) { $t = Join-Path $dir ($n + '.new'); [IO.File]::WriteAllBytes($t, $got[$n]); Move-Item -LiteralPath $t -Destination (Join-Path $dir $n) -Force }
+  [IO.File]::WriteAllText((Join-Path $dir 'version.txt'), [string]$m.version)
+  return $names
+}
+$PrefKey = 'HKCU:\Software\K2-Shared-Connect'
+function Get-WebUrl([string]$h) { return "http://$($h):$([int]$Conf['웹포트'])/" }
+
 # ═════════════════════════ 화면 ═════════════════════════
 try { Add-Type -Namespace K2C -Name Dpi -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();'; [void][K2C.Dpi]::SetProcessDPIAware() } catch { }
 [Windows.Forms.Application]::EnableVisualStyles()
@@ -85,15 +113,15 @@ $fBase = New-Object Drawing.Font($F, 10); $fBold = New-Object Drawing.Font($F, 1
 
 $form = New-Object Windows.Forms.Form
 $form.Text = 'K2 공유폴더 연결'; $form.AutoScaleMode = 'Dpi'; $form.AutoScaleDimensions = New-Object Drawing.SizeF(96, 96)
-$form.ClientSize = New-Object Drawing.Size(560, 610); $form.FormBorderStyle = 'FixedSingle'; $form.MaximizeBox = $false; $form.StartPosition = 'CenterScreen'
+$form.ClientSize = New-Object Drawing.Size(560, 660); $form.FormBorderStyle = 'FixedSingle'; $form.MaximizeBox = $false; $form.StartPosition = 'CenterScreen'
 $form.BackColor = [Drawing.Color]::FromArgb(248, 250, 252); $form.Font = $fBase
 
 $hdr = New-Object Windows.Forms.Panel; $hdr.Dock = 'Top'; $hdr.Height = 84; $hdr.BackColor = [Drawing.Color]::FromArgb(17, 24, 39)
 $h1 = New-Object Windows.Forms.Label; $h1.Text = 'K2 공유폴더 연결'; $h1.Font = New-Object Drawing.Font($F, 15, [Drawing.FontStyle]::Bold); $h1.ForeColor = [Drawing.Color]::White; $h1.AutoSize = $true; $h1.Location = New-Object Drawing.Point(28, 16)
-$h2 = New-Object Windows.Forms.Label; $h2.Text = '아이디를 고르고 비밀번호만 넣으면 연결하고 폴더를 엽니다.'; $h2.Font = $fSmall; $h2.ForeColor = [Drawing.Color]::FromArgb(156, 163, 175); $h2.AutoSize = $true; $h2.Location = New-Object Drawing.Point(30, 52)
+$h2 = New-Object Windows.Forms.Label; $h2.Text = '웹으로 열기(추천) 또는 드라이브로 연결 중에 골라 씁니다.'; $h2.Font = $fSmall; $h2.ForeColor = [Drawing.Color]::FromArgb(156, 163, 175); $h2.AutoSize = $true; $h2.Location = New-Object Drawing.Point(30, 52)
 $hdr.Controls.AddRange(@($h1, $h2))
 
-$card = New-Object Windows.Forms.Panel; $card.BackColor = [Drawing.Color]::White; $card.Location = New-Object Drawing.Point(20, 100); $card.Size = New-Object Drawing.Size(520, 490)
+$card = New-Object Windows.Forms.Panel; $card.BackColor = [Drawing.Color]::White; $card.Location = New-Object Drawing.Point(20, 100); $card.Size = New-Object Drawing.Size(520, 540)
 function L($t, $x, $y, $font = $fBase, $col = $cSub) { $l = New-Object Windows.Forms.Label; $l.Text = $t; $l.Font = $font; $l.ForeColor = $col; $l.AutoSize = $true; $l.Location = New-Object Drawing.Point($x, $y); $card.Controls.Add($l); return $l }
 
 [void](L '공유 PC' 24 24)
@@ -130,6 +158,46 @@ $btnOff = New-Btn '연결 끊기' $false 334 304 162
 $box = New-Object Windows.Forms.Panel; $box.Location = New-Object Drawing.Point(24, 362); $box.Size = New-Object Drawing.Size(472, 108); $box.BackColor = [Drawing.Color]::FromArgb(241, 245, 249)
 $lMsg = New-Object Windows.Forms.Label; $lMsg.Location = New-Object Drawing.Point(12, 10); $lMsg.Size = New-Object Drawing.Size(448, 90); $lMsg.Font = $fBase; $lMsg.ForeColor = $cTxt
 $box.Controls.Add($lMsg); $card.Controls.Add($box)
+foreach ($c in @($card.Controls)) { $c.Top += 50 }
+[void](L '방식' 24 22)
+$rbWeb = New-Object Windows.Forms.RadioButton; $rbWeb.Text = '웹으로 열기 (추천)'; $rbWeb.AutoSize = $true; $rbWeb.Location = New-Object Drawing.Point(120, 20); $rbWeb.Font = $fBold
+$rbSmb = New-Object Windows.Forms.RadioButton; $rbSmb.Text = '드라이브로 연결'; $rbSmb.AutoSize = $true; $rbSmb.Location = New-Object Drawing.Point(300, 20)
+$card.Controls.AddRange(@($rbWeb, $rbSmb))
+$sep0 = New-Object Windows.Forms.Panel; $sep0.BackColor = $cLine; $sep0.Location = New-Object Drawing.Point(24, 56); $sep0.Size = New-Object Drawing.Size(472, 1); $card.Controls.Add($sep0)
+$Tip = New-Object Windows.Forms.ToolTip
+$Tip.SetToolTip($rbWeb, '브라우저로 들어가 k2 아이디로 로그인. 같은 이미지로 복제한 실습실 PC끼리도 됩니다.')
+$Tip.SetToolTip($rbSmb, '탐색기 드라이브(K:)로 붙입니다. 공유 PC와 다른 이미지로 설치된 PC(개인 노트북 등)에서만 됩니다.')
+$lnkUpd = New-Object Windows.Forms.LinkLabel; $lnkUpd.AutoSize = $true; $lnkUpd.Font = $fSmall; $lnkUpd.Visible = $false; $lnkUpd.BackColor = [Drawing.Color]::FromArgb(17, 24, 39)
+$lnkUpd.LinkColor = [Drawing.Color]::FromArgb(96, 165, 250); $lnkUpd.Location = New-Object Drawing.Point(330, 22); $hdr.Controls.Add($lnkUpd)
+function Set-Mode([bool]$web) {
+  foreach ($c in @($cbAcc, $tbPw, $chkShow, $chkSave, $chkDrv, $btnOff)) { $c.Enabled = -not $web }
+  $btnGo.Text = $(if ($web) { '웹으로 열기' } else { '연결하고 열기' })
+  $chkLnk.Text = $(if ($web) { '바탕화면에 바로가기 만들기 (웹 주소)' } else { '바탕화면에 바로가기 만들기' })
+  try { if (-not (Test-Path $PrefKey)) { New-Item -Path $PrefKey -Force | Out-Null }; Set-ItemProperty -Path $PrefKey -Name Mode -Value $(if ($web) { 'web' } else { 'smb' }) } catch { }
+  Update-Live
+}
+function Update-Live {
+  if (-not (Get-Addrs).Count) { return }
+  if ($rbWeb.Checked) {
+    $script:WebLive = @(Get-Addrs | Where-Object { Test-Port $_ 1500 ([int]$Conf['웹포트']) })
+    $tbSrv.Text = (Get-WebUrl $(if ($script:WebLive.Count) { $script:WebLive[0] } else { @(Get-Addrs)[-1] }))
+    if ($script:WebLive.Count) { $lSrv.Text = '● 웹 공유 켜짐'; $lSrv.ForeColor = $cOk; Set-Msg "[웹으로 열기]를 누르면 브라우저가 열립니다. 거기서 k2 아이디와 비밀번호로 로그인하세요.`n(로그인은 브라우저가 기억할 수 있습니다)" $cSub }
+    else { $lSrv.Text = '○ 웹 공유 꺼짐'; $lSrv.ForeColor = $cBad; Set-Msg "팀장 PC의 웹 공유가 꺼져 있거나 이 PC가 '접속 허용 PC'에 없습니다. 팀장님께 설정 앱 10단계 [웹 공유 켜기]를 부탁하세요. 이 PC 주소: $(Get-MyIPs)" $cBad }
+  } else {
+    $script:Live = @(Get-Addrs | Where-Object { Test-Port $_ })
+    if ($script:Live.Count) { $lSrv.Text = '● 켜져 있음'; $lSrv.ForeColor = $cOk; $tbSrv.Text = "\\$($script:Live[0])\$($Conf['공유'])" } else { $lSrv.Text = '○ 응답 없음'; $lSrv.ForeColor = $cBad; $tbSrv.Text = "\\$(@(Get-Addrs)[0])\$($Conf['공유'])" }
+    Update-State
+  }
+}
+$rbWeb.Add_CheckedChanged({ if ($rbWeb.Checked) { Set-Mode $true } })
+$rbSmb.Add_CheckedChanged({ if ($rbSmb.Checked) { Set-Mode $false } })
+$lnkUpd.Add_LinkClicked({
+  try {
+    Install-K2Update $script:UpdM $ScriptDir $script:UpdNames | Out-Null
+    [void][Windows.Forms.MessageBox]::Show($form, "업데이트했습니다 ($($script:UpdM.version)). 다시 엽니다.", 'K2 공유폴더 연결')
+    Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File `"$(Join-Path $ScriptDir 'K2Connect.ps1')`"" | Out-Null; $form.Close()
+  } catch { [void][Windows.Forms.MessageBox]::Show($form, "업데이트하지 못했습니다: $($_.Exception.Message)", 'K2 공유폴더 연결') }
+})
 $form.Controls.AddRange(@($card, $hdr))
 $form.AcceptButton = $btnGo
 
@@ -146,14 +214,21 @@ function Update-State {
 
 $form.Add_Shown({
   if (-not (Get-Addrs).Count) { $lSrv.Text = '설정 없음'; $lSrv.ForeColor = $cBad; Set-Msg "연결_설정.txt 가 없거나 공유 PC 이름이 비어 있습니다. 팀장님께 받은 연결 앱 폴더를 그대로 쓰세요." $cBad; $btnGo.Enabled = $false; return }
-  $script:Live = @(Get-Addrs | Where-Object { Test-Port $_ })
-  if ($script:Live.Count) { $lSrv.Text = '● 켜져 있음'; $lSrv.ForeColor = $cOk; $tbSrv.Text = "\\$($script:Live[0])\$($Conf['공유'])" }
-  else { $lSrv.Text = '○ 응답 없음'; $lSrv.ForeColor = $cBad }
-  Update-State
-  $tbPw.Focus()
+  $mode = 'web'; try { $mode = (Get-ItemProperty -Path $PrefKey -Name Mode -ErrorAction Stop).Mode } catch { }
+  if ($mode -eq 'smb') { $rbSmb.Checked = $true } else { $rbWeb.Checked = $true }
+  if ($rbSmb.Checked) { $tbPw.Focus() } else { $btnGo.Focus() }
+  if (-not $Snapshot) { try { $m = Get-K2Manifest; $n = @(Get-K2Pending $m $ScriptDir @('K2Connect.ps1', '공유폴더_연결.bat')); if ($n.Count) { $script:UpdM = $m; $script:UpdNames = $n; $lnkUpd.Text = "▲ 새 버전 $($m.version) — 업데이트"; $lnkUpd.Visible = $true } } catch { } }
 })
 
 $btnGo.Add_Click({
+  if ($rbWeb.Checked) {
+    Update-Live
+    if (-not $script:WebLive.Count) { return }
+    $url = Get-WebUrl $script:WebLive[0]
+    if ($chkLnk.Checked) { $lnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'K2 공유폴더 (웹).url'; [IO.File]::WriteAllText($lnk, "[InternetShortcut]`r`nURL=$url`r`n", [Text.Encoding]::ASCII) }
+    Start-Process $url
+    Set-Msg ("● 브라우저로 열었습니다: $url" + $(if ($chkLnk.Checked) { "`n바탕화면 [K2 공유폴더 (웹)] 으로 다음부터 바로 열 수 있습니다." } else { '' })) $cOk; return
+  }
   $acc = @($Accounts.Keys)[$cbAcc.SelectedIndex]
   $pw = $tbPw.Text
   if (-not $pw) { Set-Msg '비밀번호를 넣어 주세요.' $cBad; $tbPw.Focus(); return }
