@@ -158,6 +158,7 @@ function Get-DefaultConfig {
     IPs = @($KnownPCs | Where-Object { $_.On } | ForEach-Object { $_.IP })
     CloseOther445 = $true; DisableGuest = $true
     BackupOn = $true; BackupDest = $BackupBase; BackupFreq = '매일'; BackupDay = '금'; BackupTime = '16:50'
+    AuditOn = $true
   }
 }
 
@@ -278,6 +279,9 @@ function New-Plan($cfg) {
     }
   } else { [void]$warns.Add('백업을 끈 상태입니다.') }
 
+  # 6-1) 변경 기록
+  if ($cfg.AuditOn) { Add-Step 'Audit' "변경 기록 켜기 : 공유폴더에서 누가 언제 파일을 올리고·고치고·지웠는지 Windows 보안 로그에 남김 (열어 보기는 안 남김) · 보안 로그 크기 $AuditLogMB MB 이상으로 · 앱 8단계에서 봄" @{ } }
+
   # 7) 기록
   Add-Step 'Record' "구축 기록(10번 항목) 저장: $RecordFile (PC 이름·공유 이름만, IP·비밀번호 없음)" @{ Share = $cfg.ShareName }
 
@@ -397,6 +401,72 @@ function Get-BackupStatus {
   [pscustomobject]@{ On = [bool]$c.On; Agent = ((Get-AgentProcess).Count -gt 0); Last = $last; Result = [string]$c.LastResult
     Next = (Get-NextDue $c $now).ToString('MM-dd HH:mm'); Target = [string]$c.Target; Cfg = $c }
 }
+# ───────────────────────── 변경 기록 (누가 언제 무엇을 올리고·고치고·지웠는지) ─────────────────────────
+# Windows '파일 시스템 감사'를 켜고 공유폴더에 감사 규칙을 걸면, 쓰기·삭제 때마다 보안 로그에 이벤트 4663 이 남는다.
+# 앱 8단계 '변경 기록'이 그 이벤트를 읽어 시각·아이디·한 일·파일로 정리해 보여 준다. 읽기(열어 보기)는 남기지 않는다.
+$AuditGuid   = '{0CCE921D-69AE-11D9-BED3-505054503030}'   # 개체 액세스 > 파일 시스템 (언어와 상관없이 GUID 로)
+$SidEveryone = New-Object Security.Principal.SecurityIdentifier('S-1-1-0')   # 감사 대상(누가 하든 기록). 접근 권한과는 무관
+$AuditRights = [Security.AccessControl.FileSystemRights]'WriteData, AppendData, Delete'
+$AuditLogMB  = 200
+function Get-AuditState {
+  $pol = $false
+  try { $o = @(auditpol /get /subcategory:$AuditGuid /r 2>$null | Where-Object { $_ } | ConvertFrom-Csv); if ($o) { $pol = ([string]@($o[0].PSObject.Properties)[4].Value -match 'Success|성공') } }   # 5번째 칸 = 포함 설정 (머리글이 한글일 수 있어 위치로 읽음)
+  catch { }
+  $sacl = $false
+  try {
+    $sec = (New-Object IO.DirectoryInfo $Root).GetAccessControl('Audit')
+    $sacl = [bool](@($sec.GetAuditRules($true, $false, [Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference.Value -eq 'S-1-1-0' -and ($_.FileSystemRights -band [Security.AccessControl.FileSystemRights]::Delete) }).Count)
+  } catch { }
+  [pscustomobject]@{ Policy = $pol; Folder = $sacl; On = ($pol -and $sacl) }
+}
+function Enable-K2Audit {
+  $before = Get-AuditState
+  $oldSize = (Get-WinEvent -ListLog Security).MaximumSizeInBytes
+  & auditpol /set /subcategory:$AuditGuid /success:enable | Out-Null
+  if ($LASTEXITCODE) { throw "auditpol 실패 (코드 $LASTEXITCODE)" }
+  $di = New-Object IO.DirectoryInfo $Root
+  $sec = $di.GetAccessControl('Audit')
+  $sec.AddAuditRule((New-Object Security.AccessControl.FileSystemAuditRule($SidEveryone, $AuditRights, 'ContainerInherit, ObjectInherit', 'None', 'Success')))
+  $di.SetAccessControl($sec)
+  if ($oldSize -lt $AuditLogMB * 1MB) { & wevtutil sl Security "/ms:$($AuditLogMB * 1MB)" | Out-Null } else { $oldSize = $null }
+  return [pscustomobject]@{ PolicyWasOn = $before.Policy; OldLog = $oldSize }
+}
+function Disable-K2Audit([bool]$policyWasOn = $false, $oldLog = $null) {
+  $di = New-Object IO.DirectoryInfo $Root
+  if ($di.Exists) {
+    $sec = $di.GetAccessControl('Audit')
+    foreach ($r in @($sec.GetAuditRules($true, $false, [Security.Principal.SecurityIdentifier]))) { if ($r.IdentityReference.Value -eq 'S-1-1-0') { [void]$sec.RemoveAuditRule($r) } }
+    $di.SetAccessControl($sec)
+  }
+  if (-not $policyWasOn) { & auditpol /set /subcategory:$AuditGuid /success:disable | Out-Null }
+  if ($oldLog) { & wevtutil sl Security "/ms:$oldLog" | Out-Null }
+}
+# 보안 로그 → 정리된 목록 (최신이 위). 임시 파일과 같은 파일의 연속 저장은 하나로 묶는다.
+function Get-K2Changes([datetime]$since, [int]$max = 20000) {
+  $ev = @()
+  try { $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4663; StartTime = $since } -MaxEvents $max -ErrorAction Stop) }
+  catch { if ($_.Exception.Message -notmatch 'No events|일치하는 이벤트|찾을 수 없') { throw } }
+  $rows = New-Object System.Collections.ArrayList; $seen = @{}
+  $pre = $Root.TrimEnd('\') + '\'
+  foreach ($e in $ev) {
+    $d = @{}; foreach ($n in ([xml]$e.ToXml()).Event.EventData.Data) { $d[[string]$n.Name] = [string]$n.'#text' }
+    $obj = $d['ObjectName']
+    if (-not $obj -or -not $obj.StartsWith($pre, [StringComparison]::OrdinalIgnoreCase)) { continue }
+    $rel = $obj.Substring($pre.Length); $leaf = Split-Path $rel -Leaf
+    if ($leaf -like '~$*' -or $leaf -like '~*.tmp' -or $leaf -like '*.tmp' -or $leaf -in @($TestFile, 'desktop.ini', 'Thumbs.db')) { continue }
+    $mask = [Convert]::ToInt64(($d['AccessMask'] -replace '^0x', ''), 16)
+    if ($mask -band 0x10000) { $act = '지움 · 옮김' }
+    elseif ($mask -band 0x6) { if (Test-Path -LiteralPath $obj -PathType Container) { continue }; $act = '올림 · 고침' }
+    else { continue }
+    $user = $d['SubjectUserName']; if (-not $user -or $user -like '*$') { continue }   # 컴퓨터 계정(백업 등 시스템 동작)은 뺌
+    $key = "$user|$rel|$act"
+    if ($seen.ContainsKey($key) -and ($seen[$key] - $e.TimeCreated).TotalSeconds -lt 120) { continue }
+    $seen[$key] = $e.TimeCreated
+    [void]$rows.Add([pscustomobject]@{ 시각 = $e.TimeCreated; 아이디 = $user; '한 일' = $act; 폴더 = ($rel -split '\\')[0]; 파일 = $rel })
+  }
+  return $rows
+}
+
 function Invoke-Step($s) {
   if ($script:DryRun) { throw '미리보기 모드에서는 바꾸지 않습니다.' }
   $a = $s.A
@@ -452,6 +522,7 @@ function Invoke-Step($s) {
       $script:RB.AgentInstalled = $true
       Start-Agent
     }
+    'Audit' { $r = Enable-K2Audit; $script:RB.AuditOn = $true; $script:RB.AuditPolicyWasOn = $r.PolicyWasOn; $script:RB.AuditOldLog = $r.OldLog }
     'Record' { Write-Record $a.Share $null }
   }
 }
@@ -478,7 +549,7 @@ function Start-Apply($plan) {
   $script:RB = [pscustomobject]@{
     Time = (Get-Date -Format 's'); Computer = $env:COMPUTERNAME; Share = $plan.Cfg.ShareName
     CreatedGroups = @(); CreatedUsers = @(); AddedMembers = @(); CreatedFolders = @(); AclBefore = [pscustomobject]@{}
-    ShareCreated = $null; FwCreated = $false; FwOldIPs = $null; FwDisabled = @(); GuestOff = $null; AgentInstalled = $false
+    ShareCreated = $null; FwCreated = $false; FwOldIPs = $null; FwDisabled = @(); GuestOff = $null; AgentInstalled = $false; AuditOn = $false; AuditPolicyWasOn = $true; AuditOldLog = $null
   }
   Save-RB
   Write-Log "적용 시작 (되돌리기 기록: $script:RBFile)"
@@ -610,6 +681,7 @@ try { Set-Content -LiteralPath "`$d\$writerFolder\_k2_write_try.txt" -Value x -E
 function Get-LatestRB { Get-ChildItem -LiteralPath $StateDir -Filter '되돌리기_*.json' -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1 }
 function Format-RB($rb) {
   $l = @("기록 시각: $($rb.Time)")
+  if ($rb.AuditOn) { $l += '변경 기록 끄기 (이미 남은 기록은 보안 로그에 그대로)' }
   if ($rb.AgentInstalled) { $l += '백업 도우미 끄고 자동 실행 지움 (이미 만든 백업 파일은 그대로)' }
   if ($rb.GuestOff) { $l += 'Guest 계정 다시 켬' }
   foreach ($n in @($rb.FwDisabled)) { if ($n) { $l += "방화벽 규칙 다시 켬: $n" } }
@@ -627,6 +699,7 @@ function Start-Rollback($file) {
   $script:LogFile = Join-Path $StateDir ('되돌림_{0}.log' -f (Get-Date -Format 'yyyyMMdd_HHmmss'))
   Write-Log "되돌리기 시작: $($file.Name)"
   function Try-Do($what, [scriptblock]$b) { try { & $b; Write-Log "  ✔ $what" } catch { Write-Log "  ✖ $what → $($_.Exception.Message)" } }
+  if ($rb.AuditOn) { Try-Do '변경 기록 끄기' { Disable-K2Audit ([bool]$rb.AuditPolicyWasOn) $rb.AuditOldLog } }
   if ($rb.AgentInstalled) {
     Try-Do '백업 도우미 끄기' { Stop-Agent }
     Try-Do '로그인 자동 실행 지움' { Remove-ItemProperty -Path $RunKey -Name $RunName -ErrorAction SilentlyContinue }
@@ -765,6 +838,7 @@ if ($Auto) {
        "· 아이디: 보기용 k2_read + 폴더별 고치기용 k2_plc … k2_vision (ST2 = k2_st2)`n" +
        "· 접속 허용 PC: " + ($cfg.IPs -join ', ') + "`n" +
        "· 백업: 매일 $($cfg.BackupTime), $($cfg.BackupDest) (앱 백업 도우미가 직접, 스케줄러 안 씀)`n" +
+    "· 변경 기록: 켬 (누가 언제 무엇을 올리고 고쳤는지, 앱 8단계 '변경 기록'에서 봄)`n" +
        "· 새 아이디 비밀번호는 자동으로 만들어 끝에 한 번만 보여 줍니다." + $wtxt +
        "`n`n바꾸고 싶은 게 있으면 [취소]하고 실행.bat 으로 고르세요.`n진행할까요? (나중에 실행.bat → [되돌리기] 가능)"
   if ($script:DryRun) { Write-Host "[미리보기] 확인 창 내용:`n$q"; Write-Host '[미리보기] 여기서 멈춤 — 아무것도 바꾸지 않았습니다.'; return }
@@ -1305,6 +1379,104 @@ foreach ($ln in ($rulesText -split "`r?`n")) {
 }
 Add-Top $p7 $rl
 
+# ── 8. 변경 기록 ──
+$p8 = New-Page '변경 기록' '공유폴더에서 누가 언제 어떤 파일을 올리고·고치고·지웠는지 봅니다.' '누가 언제 무엇을'
+$h8 = New-Help ("팀원이 공유폴더에 파일을 올리거나 고치거나 지우면 Windows 가 아이디·시각·파일을 기록해 둡니다. 그 기록을 여기서 정리해 보여 줍니다.`n" +
+  "파일을 열어 보기만 한 것은 남기지 않습니다. 기록은 Windows 보안 로그에 쌓이고, 가득 차면 오래된 것부터 지워집니다 ($AuditLogMB MB, 보통 몇 달 치).")
+$auState = New-Label '' $FT.Base $CL.Sub; $auState.MaximumSize = New-Object Drawing.Size(740, 0); $auState.Margin = New-Object Windows.Forms.Padding(0, 0, 0, 6)
+$auRow = New-Object Windows.Forms.FlowLayoutPanel; $auRow.AutoSize = $true; $auRow.WrapContents = $false; $auRow.Margin = New-Object Windows.Forms.Padding(0, 0, 0, 10)
+$btnAuOn = New-Button '변경 기록 켜기'
+$chkAudit = New-Object Windows.Forms.CheckBox; $chkAudit.Text = '6단계 [적용] 할 때 변경 기록도 같이 켜기'; $chkAudit.Checked = $true; $chkAudit.AutoSize = $true; $chkAudit.Margin = New-Object Windows.Forms.Padding(8, 9, 0, 0)
+$auRow.Controls.Add($btnAuOn); $auRow.Controls.Add($chkAudit)
+$Tip.SetToolTip($btnAuOn, '이미 적용한 PC에서 변경 기록만 켜거나 끕니다')
+
+$flt = New-Object Windows.Forms.FlowLayoutPanel; $flt.AutoSize = $true; $flt.WrapContents = $false; $flt.Margin = New-Object Windows.Forms.Padding(0, 4, 0, 8)
+function New-FltLabel($t) { $x = New-Label $t $FT.Small $CL.Sub; $x.Margin = New-Object Windows.Forms.Padding(0, 9, 4, 0); return $x }
+$cbPeriod = New-Object Windows.Forms.ComboBox; $cbPeriod.DropDownStyle = 'DropDownList'; $cbPeriod.Width = 100; [void]$cbPeriod.Items.AddRange(@('오늘', '최근 7일', '최근 30일', '최근 90일')); $cbPeriod.SelectedIndex = 1
+$cbUser = New-Object Windows.Forms.ComboBox; $cbUser.DropDownStyle = 'DropDownList'; $cbUser.Width = 110; [void]$cbUser.Items.Add('전체'); $cbUser.SelectedIndex = 0
+$cbFolder = New-Object Windows.Forms.ComboBox; $cbFolder.DropDownStyle = 'DropDownList'; $cbFolder.Width = 150; [void]$cbFolder.Items.Add('전체'); foreach ($f in $Folders) { [void]$cbFolder.Items.Add($f) }; $cbFolder.SelectedIndex = 0
+$tbFind = New-Object Windows.Forms.TextBox; $tbFind.Width = 160
+foreach ($c in @($cbPeriod, $cbUser, $cbFolder, $tbFind)) { $c.Margin = New-Object Windows.Forms.Padding(0, 5, 12, 0) }
+$btnAuLoad = New-Button '불러오기' $true; $btnAuCsv = New-Button 'CSV로 저장'
+$flt.Controls.AddRange(@((New-FltLabel '기간'), $cbPeriod, (New-FltLabel '아이디'), $cbUser, (New-FltLabel '폴더'), $cbFolder, (New-FltLabel '파일 이름'), $tbFind))
+$auBtns = New-Object Windows.Forms.FlowLayoutPanel; $auBtns.AutoSize = $true; $auBtns.WrapContents = $false; $auBtns.Margin = New-Object Windows.Forms.Padding(0, 0, 0, 8)
+$Tip.SetToolTip($tbFind, '파일 경로에 이 글자가 들어간 것만 봅니다'); $Tip.SetToolTip($btnAuCsv, '지금 보이는 목록을 엑셀에서 열 수 있는 CSV 파일로 저장합니다')
+
+$grid = New-Object Windows.Forms.DataGridView
+$grid.Dock = 'Top'; $grid.Height = 330; $grid.ReadOnly = $true; $grid.AllowUserToAddRows = $false; $grid.AllowUserToDeleteRows = $false; $grid.AllowUserToResizeRows = $false
+$grid.RowHeadersVisible = $false; $grid.SelectionMode = 'FullRowSelect'; $grid.MultiSelect = $false; $grid.BackgroundColor = [Drawing.Color]::White; $grid.BorderStyle = 'FixedSingle'
+$grid.AutoSizeColumnsMode = 'Fill'; $grid.EnableHeadersVisualStyles = $false; $grid.ColumnHeadersHeight = 32; $grid.ColumnHeadersHeightSizeMode = 'DisableResizing'; $grid.RowTemplate.Height = 26
+$grid.ColumnHeadersDefaultCellStyle.BackColor = [Drawing.Color]::FromArgb(241, 245, 249); $grid.ColumnHeadersDefaultCellStyle.Font = $FT.Bold; $grid.ColumnHeadersDefaultCellStyle.ForeColor = $CL.Txt
+$grid.DefaultCellStyle.Font = $FT.Base; $grid.DefaultCellStyle.SelectionBackColor = [Drawing.Color]::FromArgb(219, 234, 254); $grid.DefaultCellStyle.SelectionForeColor = $CL.Txt
+$grid.GridColor = $CL.Line; $grid.CellBorderStyle = 'SingleHorizontal'; $grid.Margin = New-Object Windows.Forms.Padding(0, 0, 0, 6)
+foreach ($col in @(@('시각', 18), @('아이디', 12), @('한 일', 11), @('폴더', 16), @('파일', 43))) {
+  $gc = New-Object Windows.Forms.DataGridViewTextBoxColumn; $gc.HeaderText = $col[0]; $gc.Name = $col[0]; $gc.FillWeight = $col[1]; $gc.SortMode = 'Automatic'; [void]$grid.Columns.Add($gc)
+}
+$auCount = New-Label '[불러오기]를 누르면 고른 기간의 기록을 보여 줍니다.' $FT.Small $CL.Sub; $auCount.Margin = New-Object Windows.Forms.Padding(6, 10, 0, 0)
+$auBtns.Controls.AddRange(@($btnAuLoad, $btnAuCsv, $auCount))
+$d8 = New-Desc "아이디는 팀원이 공유폴더에 들어올 때 쓴 아이디입니다. 같은 파일을 2분 안에 여러 번 저장하면 한 줄로 묶고, 임시 파일(~`$, .tmp)은 뺍니다. 이름 바꾸기와 옮기기는 '지움 · 옮김'으로 보입니다." 0
+Add-Top $p8 @($h8, $auState, $auRow, $flt, $auBtns, $grid, $d8)
+
+$script:AuRows = @()
+function Update-AuditUi {
+  if ($script:DryRun -or -not $IsAdmin) {
+    $auState.Text = '변경 기록은 관리자 권한으로 연 앱에서만 볼 수 있습니다 (Windows 보안 로그라서). 실행.bat 으로 여세요.'; $auState.ForeColor = $CL.Warn
+    foreach ($b in @($btnAuOn, $btnAuLoad, $btnAuCsv)) { $b.Enabled = $false }; return
+  }
+  if (-not (Test-Path -LiteralPath $Root)) { $auState.Text = '아직 공유폴더가 없습니다. 6단계 [적용] 때 변경 기록도 같이 켜집니다.'; $auState.ForeColor = $CL.Sub; $btnAuOn.Enabled = $false; return }
+  $st = Get-AuditState
+  $btnAuOn.Enabled = $true; $btnAuOn.Text = $(if ($st.On) { '변경 기록 끄기' } else { '변경 기록 켜기' })
+  if ($st.On) { $auState.Text = '● 변경 기록 켜짐 — 공유폴더에서 파일을 올리고·고치고·지운 것이 기록되고 있습니다.'; $auState.ForeColor = $CL.Ok }
+  else { $auState.Text = '○ 변경 기록 꺼짐 — 지금은 누가 무엇을 바꿨는지 남지 않습니다. [변경 기록 켜기]를 누르세요.'; $auState.ForeColor = $CL.Warn }
+}
+function Show-AuRows {
+  $grid.Rows.Clear()
+  $q = $tbFind.Text.Trim()
+  $vis = @($script:AuRows | Where-Object {
+    ($cbUser.Text -eq '전체' -or $_.아이디 -eq $cbUser.Text) -and ($cbFolder.Text -eq '전체' -or $_.폴더 -eq $cbFolder.Text) -and (-not $q -or $_.파일 -like "*$q*") })
+  foreach ($r in $vis) {
+    $i = $grid.Rows.Add($r.시각.ToString('yyyy-MM-dd HH:mm:ss'), $r.아이디, $r.'한 일', $r.폴더, $r.파일)
+    if ($r.'한 일' -like '지움*') { $grid.Rows[$i].Cells[2].Style.ForeColor = $CL.Bad }
+  }
+  $script:AuVisible = $vis
+  $auCount.Text = "$($vis.Count)건 표시 (불러온 기록 $(@($script:AuRows).Count)건)"
+}
+$btnAuLoad.Add_Click({
+  $days = @{ '오늘' = 0; '최근 7일' = 7; '최근 30일' = 30; '최근 90일' = 90 }[$cbPeriod.Text]
+  $since = (Get-Date).Date.AddDays(-$days)
+  $form.Cursor = 'WaitCursor'; $auCount.Text = '보안 로그 읽는 중…'; [Windows.Forms.Application]::DoEvents()
+  try {
+    $script:AuRows = @(Get-K2Changes $since)
+    $keep = $cbUser.Text; $cbUser.Items.Clear(); [void]$cbUser.Items.Add('전체')
+    foreach ($u in @($script:AuRows | ForEach-Object { $_.아이디 } | Sort-Object -Unique)) { [void]$cbUser.Items.Add($u) }
+    $cbUser.SelectedIndex = [Math]::Max(0, $cbUser.Items.IndexOf($keep))
+    Show-AuRows
+    if (-not $script:AuRows.Count) { $auCount.Text = '이 기간에 바뀐 파일이 없습니다' + $(if (-not (Get-AuditState).On) { ' (변경 기록이 꺼져 있습니다)' } else { '' }) + '.' }
+  } catch { $auCount.Text = '읽지 못했습니다: ' + $_.Exception.Message }
+  finally { $form.Cursor = 'Default' }
+})
+foreach ($c in @($cbUser, $cbFolder)) { $c.Add_SelectedIndexChanged({ if (@($script:AuRows).Count) { Show-AuRows } }) }
+$tbFind.Add_TextChanged({ if (@($script:AuRows).Count) { Show-AuRows } })
+$btnAuCsv.Add_Click({
+  if (-not @($script:AuVisible).Count) { [void][Windows.Forms.MessageBox]::Show($form, '먼저 [불러오기]로 기록을 불러오세요.', '변경 기록'); return }
+  $d = New-Object Windows.Forms.SaveFileDialog; $d.Filter = 'CSV (*.csv)|*.csv'; $d.FileName = "K2_변경기록_$(Get-Date -Format 'yyyyMMdd').csv"
+  if ($d.ShowDialog($form) -eq 'OK') {
+    $script:AuVisible | Select-Object @{ n = '시각'; e = { $_.시각.ToString('yyyy-MM-dd HH:mm:ss') } }, 아이디, '한 일', 폴더, 파일 | Export-Csv -LiteralPath $d.FileName -NoTypeInformation -Encoding UTF8
+    [void][Windows.Forms.MessageBox]::Show($form, "저장했습니다.`n$($d.FileName)", '변경 기록')
+  }
+})
+$btnAuOn.Add_Click({
+  $st = Get-AuditState
+  try {
+    if ($st.On) {
+      if (-not (Ask "변경 기록을 끕니다. 이미 남은 기록은 지우지 않습니다. 끌까요?" '변경 기록')) { return }
+      Disable-K2Audit $true $null
+    } else { [void](Enable-K2Audit) }
+  } catch { [void][Windows.Forms.MessageBox]::Show($form, '바꾸지 못했습니다: ' + $_.Exception.Message, '변경 기록', 'OK', 'Warning') }
+  Update-AuditUi
+})
+Update-AuditUi
+
 # 단계 버튼
 $navBtns = @()
 for ($i = 0; $i -lt $pages.Count; $i++) {
@@ -1362,6 +1534,7 @@ function Show-Page([int]$i) {
   $script:Cur = $i
   if ($i -eq 5 -and $out.TextLength -eq 0) { Show-Plan | Out-Null }
   if ($i -eq 4) { Update-BackupMgr }
+  if ($i -eq 7) { Update-AuditUi }
 }
 $btnPrev.Add_Click({ Show-Page ($script:Cur - 1) }); $btnNext.Add_Click({ Show-Page ($script:Cur + 1) })
 
@@ -1376,6 +1549,7 @@ function Get-ConfigFromGui {
   $ips += @($tbExtra.Text -split '[,\s;]+' | Where-Object { $_ })
   $cfg.IPs = @($ips | Where-Object { $pc.IPs -notcontains $_ })
   $cfg.CloseOther445 = $chkOther.Checked; $cfg.DisableGuest = $chkGuest.Checked
+  $cfg.AuditOn = $chkAudit.Checked
   $cfg.BackupOn = $chkBk.Checked; $cfg.BackupDest = $tbDest.Text.Trim(); $cfg.BackupFreq = $cbFreq.Text; $cfg.BackupDay = $cbDay.Text; $cfg.BackupTime = $dtTime.Value.ToString('HH:mm')
   return $cfg
 }
