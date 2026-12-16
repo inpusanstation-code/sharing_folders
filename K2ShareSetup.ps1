@@ -1701,6 +1701,84 @@ $btnDiag.Add_Click({
 Add-Type -AssemblyName Microsoft.VisualBasic
 Update-AccUi
 
+# ── 10. 웹 공유 ──
+$WebTask = 'K2-Shared 웹 공유'; $WebFw = 'K2-Shared-Web-AllowList'; $WebSrc = Join-Path $PSScriptRoot 'K2WebShare.ps1'; $WebDst = Join-Path $StateDir 'K2WebShare.ps1'
+$p10 = New-Page '웹 공유' '팀원이 브라우저로 들어와 파일을 보고 올립니다. 같은 이미지로 복제된 PC끼리도 됩니다.' '브라우저로 접속'
+$h10 = New-Help ("같은 이미지로 복제한 PC(고유번호 SID가 같은 PC)끼리는 Windows 공유 폴더 로그인이 막힙니다. 웹 공유는 이 PC에서 작은 파일 서버를 돌려 그 문제를 피합니다.`n" +
+  "로그인은 지금의 k2 아이디·비밀번호 그대로, 폴더 권한도 지금 정한 그대로 적용됩니다. 4단계 '접속 허용 PC'만 들어올 수 있습니다.")
+$webGrid = New-Grid 2; foreach ($w in 150, 520) { [void]$webGrid.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('Absolute', $w))) }
+$lWs = New-Label '상태' $FT.Base $CL.Sub; $vWs = New-Label '-' $FT.Bold $CL.Txt
+$lWu = New-Label '팀원 접속 주소' $FT.Base $CL.Sub; $vWu = New-Label '-' $FT.Bold $CL.Txt
+$lWp = New-Label '포트' $FT.Base $CL.Sub; $nWp = New-Object Windows.Forms.NumericUpDown; $nWp.Minimum = 1025; $nWp.Maximum = 65000; $nWp.Value = 8090; $nWp.Width = 90
+$lWa = New-Label '자동 시작' $FT.Base $CL.Sub; $cWa = New-Object Windows.Forms.CheckBox; $cWa.Text = '이 PC에 로그인하면 자동으로 켜기 (관리자 권한 작업으로 등록, 확인 창 없음)'; $cWa.AutoSize = $true
+$r = 0; foreach ($pair in @(@($lWs, $vWs), @($lWu, $vWu), @($lWp, $nWp), @($lWa, $cWa))) { $pair[0].Margin = New-Object Windows.Forms.Padding(0, 7, 4, 3); $webGrid.Controls.Add($pair[0], 0, $r); $webGrid.Controls.Add($pair[1], 1, $r); $r++ }
+$webRow = New-Object Windows.Forms.FlowLayoutPanel; $webRow.AutoSize = $true; $webRow.WrapContents = $false; $webRow.Margin = New-Object Windows.Forms.Padding(0, 10, 0, 4)
+$btnWebOn = New-Button '웹 공유 켜기' $true; $btnWebOff = New-Button '끄기'; $btnWebOpen = New-Button '브라우저로 열어 보기'; $btnWebLog = New-Button '접속 기록'; $btnWebDel = New-Button '웹 공유 지우기'
+$webRow.Controls.AddRange(@($btnWebOn, $btnWebOff, $btnWebOpen, $btnWebLog, $btnWebDel))
+$Tip.SetToolTip($btnWebDel, '자동 시작 작업과 방화벽 규칙을 지우고 서버를 끕니다 (파일은 그대로)')
+$webOut = New-Object Windows.Forms.TextBox; $webOut.Multiline = $true; $webOut.ReadOnly = $true; $webOut.ScrollBars = 'Vertical'; $webOut.Font = $FT.Mono; $webOut.Dock = 'Top'; $webOut.Height = 130
+$webOut.BackColor = [Drawing.Color]::FromArgb(248, 250, 252); $webOut.BorderStyle = 'FixedSingle'
+Add-Top $p10 @($h10, $webGrid, $webRow, $webOut)
+
+function Get-WebProc { @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like '*K2WebShare.ps1*' }) }
+function Get-LanIP { @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -like '192.168.*' } | Select-Object -ExpandProperty IPAddress)[0] }
+function Update-WebUi {
+  $port = [int]$nWp.Value; $run = @(Get-WebProc).Count -gt 0
+  $listen = [bool](Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)
+  $vWs.Text = $(if ($run -and $listen) { '켜져 있음' } elseif ($run) { '켜는 중이거나 포트가 다름' } else { '꺼져 있음' }); $vWs.ForeColor = $(if ($run) { $CL.Ok } else { $CL.Sub })
+  $ip = Get-LanIP; $vWu.Text = "http://$(if ($ip) { $ip } else { $env:COMPUTERNAME }):$port"
+  $cWa.Checked = [bool](Get-ScheduledTask -TaskName $WebTask -ErrorAction SilentlyContinue)
+  $dis = ($script:DryRun -or -not $IsAdmin); foreach ($b in @($btnWebOn, $btnWebOff, $btnWebDel, $cWa)) { $b.Enabled = -not $dis }
+  if ($dis -and -not $webOut.Text) { $webOut.Text = '켜고 끄기는 관리자 권한으로 연 앱(실행.bat)에서만 됩니다.' }
+}
+function Set-WebFirewall([int]$port) {
+  $ips = @(); $smb = Get-NetFirewallRule -Name $FwRuleName -ErrorAction SilentlyContinue
+  if ($smb) { $ips = @(($smb | Get-NetFirewallAddressFilter).RemoteAddress | Where-Object { $_ -and $_ -ne 'Any' }) }
+  if (-not $ips.Count) { throw "허용 IP가 없습니다. 4단계에서 접속 허용 PC를 고르고 6단계 [적용]을 먼저 하세요." }
+  if (Get-NetFirewallRule -Name $WebFw -ErrorAction SilentlyContinue) { Set-NetFirewallRule -Name $WebFw -RemoteAddress $ips -Enabled True; Set-NetFirewallRule -Name $WebFw -LocalPort $port }
+  else { New-NetFirewallRule -Name $WebFw -DisplayName "K2-Shared 웹 공유 $port (허용 IP만)" -Group 'K2-Shared' -Direction Inbound -Protocol TCP -LocalPort $port -RemoteAddress $ips -Action Allow -Profile Any | Out-Null }
+  return $ips
+}
+function Start-Web {
+  $port = [int]$nWp.Value
+  if (-not (Test-Path -LiteralPath $WebSrc)) { throw "K2WebShare.ps1 이 앱 폴더에 없습니다. zip을 다시 풀어 주세요." }
+  if (-not (Test-Path -LiteralPath $StateDir)) { New-Item -ItemType Directory -Path $StateDir -Force | Out-Null }
+  Copy-Item -LiteralPath $WebSrc -Destination $WebDst -Force
+  $ips = Set-WebFirewall $port
+  $arg = "-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File `"$WebDst`" -Port $port -Root `"$Root`" -Group $TeamGroup"
+  if ($cWa.Checked) {
+    $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arg
+    $trg = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
+    $pri = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Highest
+    $set = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
+    Register-ScheduledTask -TaskName $WebTask -Action $act -Trigger $trg -Principal $pri -Settings $set -Force | Out-Null
+  } else { Unregister-ScheduledTask -TaskName $WebTask -Confirm:$false -ErrorAction SilentlyContinue }
+  if (-not @(Get-WebProc).Count) { Start-Process powershell.exe -ArgumentList $arg -WindowStyle Hidden | Out-Null }
+  for ($i = 0; $i -lt 20 -and -not (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 300 }
+  return $ips
+}
+$btnWebOn.Add_Click({
+  $form.Cursor = 'WaitCursor'
+  try {
+    $ips = Start-Web; Update-WebUi
+    $webOut.Text = "웹 공유를 켰습니다.`r`n팀원은 브라우저 주소창에  $($vWu.Text)  를 넣고 k2 아이디로 로그인하면 됩니다.`r`n들어올 수 있는 PC: $($ips -join ', ')`r`n" +
+      $(if ($cWa.Checked) { "이 PC에 로그인하면 자동으로 켜집니다 (작업 스케줄러 '$WebTask')." } else { '자동 시작은 꺼져 있습니다. PC를 다시 켜면 여기서 [웹 공유 켜기]를 눌러야 합니다.' }) +
+      "`r`n※ 이 주소는 암호화되지 않은 http 입니다. 회사 내부망에서만 쓰세요."
+  } catch { $webOut.Text = "켜지 못했습니다: $($_.Exception.Message)" } finally { $form.Cursor = 'Default' }
+})
+$btnWebOff.Add_Click({ $n = 0; foreach ($pr in Get-WebProc) { Stop-Process -Id $pr.ProcessId -Force -ErrorAction SilentlyContinue; $n++ }; Start-Sleep -Milliseconds 400; Update-WebUi; $webOut.Text = $(if ($n) { '웹 공유를 껐습니다. (자동 시작이 켜져 있으면 다음 로그인 때 다시 켜집니다)' } else { '켜져 있지 않습니다.' }) })
+$btnWebOpen.Add_Click({ Start-Process "http://localhost:$([int]$nWp.Value)/" })
+$btnWebLog.Add_Click({ $lp = Join-Path $StateDir '웹공유_접속.log'; if (Test-Path -LiteralPath $lp) { Start-Process notepad.exe $lp } else { $webOut.Text = '아직 접속 기록이 없습니다.' } })
+$btnWebDel.Add_Click({
+  if (-not (Ask "웹 공유를 끄고, 자동 시작 작업과 방화벽 규칙을 지웁니다. 파일과 폴더 권한은 그대로입니다." '웹 공유 지우기')) { return }
+  foreach ($pr in Get-WebProc) { Stop-Process -Id $pr.ProcessId -Force -ErrorAction SilentlyContinue }
+  Unregister-ScheduledTask -TaskName $WebTask -Confirm:$false -ErrorAction SilentlyContinue
+  Remove-NetFirewallRule -Name $WebFw -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $WebDst -Force -ErrorAction SilentlyContinue
+  Update-WebUi; $webOut.Text = '웹 공유를 지웠습니다.'
+})
+Update-WebUi
+
 # 단계 버튼
 $navBtns = @()
 for ($i = 0; $i -lt $pages.Count; $i++) {
@@ -1760,6 +1838,7 @@ function Show-Page([int]$i) {
   if ($i -eq 4) { Update-BackupMgr }
   if ($i -eq 7) { Update-AuditUi }
   if ($i -eq 8) { Update-AccUi }
+  if ($i -eq 9) { Update-WebUi }
 }
 $btnPrev.Add_Click({ Show-Page ($script:Cur - 1) }); $btnNext.Add_Click({ Show-Page ($script:Cur + 1) })
 
